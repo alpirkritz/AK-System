@@ -80,6 +80,8 @@ export const people = sqliteTable('people', {
   warmthNoteUpdatedAt: text('warmth_note_updated_at'),
   /** ISO time of the last character-trait write. */
   traitsAt: text('traits_at'),
+  /** false = excluded from behavioral insights (family, friends...). docs/specs/harness-behavioral-insights.md */
+  harnessBehavioral: integer('harness_behavioral', { mode: 'boolean' }).notNull().default(true),
   /** When the owner marked the "needs a 1:1" flag as seen. Declared last to match the SQLite ALTER order. */
   attentionAckAt: text('attention_ack_at'),
 }, (table) => ({
@@ -481,6 +483,16 @@ export const meetingAnalyses = sqliteTable('meeting_analyses', {
   consentConfirmedAt: text('consent_confirmed_at'),
   /** Set after the learning WhatsApp for this analysis was sent */
   whatsappNotifiedAt: text('whatsapp_notified_at'),
+  /** JSON array of SELF_TAGS the owner showed in this conversation (docs/specs/harness-behavioral-insights.md). */
+  improveTags: text('improve_tags'),
+  /** JSON array of StoredPersonTag. */
+  personTags: text('person_tags'),
+  /** 0 = untagged; BEHAVIORAL_TAGS_VERSION once tagged. */
+  tagsVersion: integer('tags_version').notNull().default(0),
+  /** When the tags were last written; drives the daily tagging cap. */
+  tagsAt: text('tags_at'),
+  /** JSON array of workspace ids the conversation belongs to. */
+  workspaceIds: text('workspace_ids'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({

@@ -14,11 +14,17 @@ import { dismissInsight, insightKindStats, listOpenInsights, markInsightActed, r
 import { readHarnessStamps } from '../services/harness-stamps'
 import { projectContext, topicContext } from '../services/harness-entity-context'
 import { resolveNamedEntities } from '../services/memory-relevance'
+import { backfillAnalysisTags } from '../services/behavioral-backfill'
 
 const severitySchema = z.enum(['info', 'attention', 'urgent'])
 const scopeSchema = z.enum(HARNESS_SCOPES as [HarnessScope, ...HarnessScope[]])
 
 export const harnessRouter = router({
+  /** Tags stored analyses (last 30 days only) within the daily call cap. Resumable and idempotent. */
+  backfillAnalysisTags: protectedProcedure
+    .input(z.object({ limit: z.number().int().min(1).max(100).default(50) }).optional())
+    .mutation(async ({ ctx, input }) => backfillAnalysisTags(ctx.db, { limit: input?.limit ?? 50 })),
+
   /** Everything an agent needs about the current state of the world, in one read. */
   worldState: protectedProcedure
     .input(z.object({ insightLimit: z.number().int().min(1).max(20).default(5) }).optional())

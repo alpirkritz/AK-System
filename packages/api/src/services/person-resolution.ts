@@ -11,6 +11,7 @@ import {
   whatsappPersonLinks,
   type getDb,
 } from '@ak-system/database'
+import { isSpeakerLabel } from '@ak-system/types'
 import { normalizePhone, phoneFromWhatsappJid } from '../lib/phone'
 import { levenshtein } from './people-duplicates'
 
@@ -155,6 +156,8 @@ export async function addAlias(
   const display = alias.trim()
   const aliasNorm = normalizeAlias(display)
   if (!aliasNorm) return false
+  // "דובר 2" names a diarization slot, not a person: learning it re-attributes other people's words.
+  if (isSpeakerLabel(display)) return false
   const [person] = await db.select({ name: people.name }).from(people).where(eq(people.id, personId)).limit(1)
   if (!person) return false
   if (normalizeAlias(person.name) === aliasNorm) return false

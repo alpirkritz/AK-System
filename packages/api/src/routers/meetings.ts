@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { analysisBehavioralColumns } from '../services/behavioral-tags'
 import { router, protectedProcedure, type Context } from '../trpc'
 import {
   meetings,
@@ -969,6 +970,7 @@ export const meetingsRouter = router({
             openQuestion: result.openQuestion,
             participantsJson: JSON.stringify(omitSelfParticipants(result.participants ?? [])),
             actionItemsJson: JSON.stringify(result.actionItems),
+            ...(await analysisBehavioralColumns(ctx.db, meeting.id, result.behavioral)),
             model: 'gemini-2.5-flash',
             status: 'completed',
             updatedAt: now,

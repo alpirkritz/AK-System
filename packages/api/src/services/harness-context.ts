@@ -31,6 +31,7 @@ import {
   whatsappMessages,
   type getDb,
 } from '@ak-system/database'
+import { BEHAVIORAL_MIN_TRANSCRIPT_CHARS, BEHAVIORAL_WINDOW_DAYS } from '@ak-system/types'
 import { gmailThreadUrl } from './commitments'
 import { topicTokens } from '../lib/topic-match'
 import { writeHarnessStamp } from './harness-stamps'
@@ -40,6 +41,16 @@ import { listAffiliations, type PersonAffiliation } from './person-workspaces'
 
 type Db = ReturnType<typeof getDb>
 
+function safeJsonArray(raw: string | null): unknown[] {
+  if (!raw) return []
+  try {
+    const v = JSON.parse(raw)
+    return Array.isArray(v) ? v : []
+  } catch {
+    return []
+  }
+}
+
 export type HarnessScope =
   | 'people'
   | 'meetings'
@@ -48,6 +59,7 @@ export type HarnessScope =
   | 'slack'
   | 'finance'
   | 'voice'
+  | 'analyses'
   | 'email'
   | 'projects'
   | 'topics'
@@ -60,6 +72,7 @@ export const HARNESS_SCOPES: HarnessScope[] = [
   'slack',
   'finance',
   'voice',
+  'analyses',
   'email',
   'projects',
   'topics',
@@ -659,6 +672,61 @@ export async function indexHarnessWorld(db: Db, options: IndexOptions = {}): Pro
       }
     }
     byScope.voice = rows.length
+  }
+
+
+  if (scopes.has('analyses')) {
+    // Only the behavioral window is walked: conversations older than BEHAVIORAL_WINDOW_DAYS are never read.
+    const analysisStart = new Date(now.getTime() - BEHAVIORAL_WINDOW_DAYS * 86400000).toISOString()
+    const rows = await db
+      .select({
+        id: meetingAnalyses.id,
+        meetingId: meetingAnalyses.meetingId,
+        topic: meetingAnalyses.topic,
+        keyInsight: meetingAnalyses.keyInsight,
+        mood: meetingAnalyses.mood,
+        score: meetingAnalyses.score,
+        improveTags: meetingAnalyses.improveTags,
+        personTags: meetingAnalyses.personTags,
+        workspaceIds: meetingAnalyses.workspaceIds,
+        transcriptLen: sql<number>`length(coalesce(${meetingAnalyses.transcriptText}, ''))`,
+        createdAt: meetingAnalyses.createdAt,
+      })
+      .from(meetingAnalyses)
+      .where(and(eq(meetingAnalyses.status, 'completed'), gte(meetingAnalyses.createdAt, analysisStart)))
+      .orderBy(desc(meetingAnalyses.createdAt))
+      .limit(SCOPE_LIMIT)
+    const usable = rows.filter((r) => r.transcriptLen >= BEHAVIORAL_MIN_TRANSCRIPT_CHARS)
+    const attendees = usable.length
+      ? await db
+          .select({ meetingId: meetingPeople.meetingId, personId: meetingPeople.personId })
+          .from(meetingPeople)
+          .where(inArray(meetingPeople.meetingId, usable.map((r) => r.meetingId)))
+      : []
+    const byMeeting = new Map<string, string[]>()
+    for (const a of attendees) byMeeting.set(a.meetingId, [...(byMeeting.get(a.meetingId) ?? []), a.personId])
+    for (const a of usable) {
+      nodes.push({
+        id: nodeId('analysis', a.id),
+        kind: 'analysis',
+        entityId: a.id,
+        label: truncate(a.topic, 80) ?? 'ניתוח שיחה',
+        summary: truncate(a.keyInsight, 200),
+        attrs: {
+          score: a.score,
+          mood: a.mood,
+          improveTags: safeJsonArray(a.improveTags),
+          personTags: safeJsonArray(a.personTags),
+          workspaceIds: safeJsonArray(a.workspaceIds),
+        },
+        occurredAt: a.createdAt,
+      })
+      edges.push({ fromId: nodeId('analysis', a.id), toId: nodeId('meeting', a.meetingId), kind: 'ANALYZES', occurredAt: a.createdAt })
+      for (const personId of byMeeting.get(a.meetingId) ?? []) {
+        edges.push({ fromId: nodeId('analysis', a.id), toId: nodeId('person', personId), kind: 'ABOUT', occurredAt: a.createdAt })
+      }
+    }
+    byScope.analyses = usable.length
   }
 
   const projectRows =

@@ -5,6 +5,13 @@
 
 import { GoogleGenerativeAI, type GenerationConfig } from '@google/generative-ai'
 import { omitSelfParticipants, ownerIdentityPrompt } from './self-person'
+import {
+  BEHAVIORAL_TAGS_PROMPT,
+  behavioralTagsSchema,
+  isTaggable,
+  normalizeBehavioralTags,
+  type NormalizedBehavioralTags,
+} from './behavioral-tags'
 
 function geminiModelId(): string {
   return process.env.GEMINI_MODEL || 'gemini-2.5-flash'
@@ -78,6 +85,8 @@ export interface AnalysisResult {
   openQuestion: string
   participants: AnalysisParticipant[]
   actionItems: AnalysisActionItem[]
+  /** Verified behavioral tags; absent when the transcript is too short to tag. */
+  behavioral?: NormalizedBehavioralTags
 }
 
 const GEMINI_JSON_SCHEMA_BASE = {
@@ -170,13 +179,17 @@ function personIdSchema(candidateIds: string[]) {
 }
 
 export function analysisResponseSchema(candidates: AnalysisCandidate[] = []) {
-  if (candidates.length === 0) return GEMINI_JSON_SCHEMA_BASE
+  const tagProps = behavioralTagsSchema(candidates.map((c) => c.id))
+  if (candidates.length === 0) {
+    return { ...GEMINI_JSON_SCHEMA_BASE, properties: { ...GEMINI_JSON_SCHEMA_BASE.properties, ...tagProps } }
+  }
   const personId = personIdSchema(candidates.map((c) => c.id))
   const spoken = { type: 'string' as const, description: 'How the conversation referred to this person, if different from the canonical name' }
   return {
     ...GEMINI_JSON_SCHEMA_BASE,
     properties: {
       ...GEMINI_JSON_SCHEMA_BASE.properties,
+      ...tagProps,
       participants: {
         type: 'array' as const,
         items: {
@@ -282,7 +295,7 @@ INSTRUCTIONS:
 
 6. ACTION ITEMS: Extract explicit commitments and next steps. Include the owner when the transcript makes it clear${candidates?.length ? ' — as the canonical name from PEOPLE IN THIS CONVERSATION when the owner is one of them' : ''}.
 
-7. OPEN QUESTION: Formulate one strategic, open-ended question for the user to reflect on.
+7. OPEN QUESTION: Formulate one strategic, open-ended question for the user to reflect on.${isTaggable(transcriptText) ? BEHAVIORAL_TAGS_PROMPT : ''}
 
 QUALITY STANDARDS:
 - Be specific and evidence-based (not vague or generic)
@@ -351,6 +364,9 @@ export async function analyzeTranscript(options: AnalyzeTranscriptOptions): Prom
     }
 
     analysis.participants = omitSelfParticipants(analysis.participants ?? [])
+    analysis.behavioral = isTaggable(transcriptText)
+      ? normalizeBehavioralTags(analysis as never, transcriptText, (options.candidates ?? []).map((c) => c.id))
+      : undefined
     return analysis
   } catch (error) {
     if (error instanceof Error) {

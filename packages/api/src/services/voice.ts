@@ -2,6 +2,7 @@
  * Consented voice recordings: stored on disk next to the database, transcribed by Gemini, and
  * analyzed into a meeting (the one it belongs to, or a placeholder `source='voice'` meeting).
  */
+import { analysisBehavioralColumns } from './behavioral-tags'
 import { assertSameWorld, sameWorldOrSkip } from './world-scope'
 import * as fs from 'fs'
 import * as os from 'os'
@@ -976,6 +977,7 @@ export async function processVoiceRecording(
         openQuestion: result.openQuestion,
         participantsJson,
         actionItemsJson,
+        ...(await analysisBehavioralColumns(db, meetingId, result.behavioral)),
         model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
         status: 'completed',
         updatedAt: stamp(),
@@ -1106,6 +1108,7 @@ export async function refreshVoiceAnalysisAfterSpeakerResolution(
       openQuestion: result.openQuestion,
       participantsJson,
       actionItemsJson,
+      ...(await analysisBehavioralColumns(db, meeting.id, result.behavioral)),
       model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
       status: 'completed',
       error: null,

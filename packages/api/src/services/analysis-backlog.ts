@@ -4,6 +4,7 @@
  * The recent-meeting cron never reaches old notes; this drains them quietly:
  * no WhatsApp, no push, no proposed commitments.
  */
+import { analysisBehavioralColumns } from './behavioral-tags'
 import { and, desc, eq, gte, inArray, isNotNull, lte } from 'drizzle-orm'
 import { meetingAnalyses, meetingNotes, meetingPeople, meetings, type getDb } from '@ak-system/database'
 import { analyzeTranscript, type AnalysisResult, type AnalyzeTranscriptOptions } from './meeting-analysis'
@@ -136,6 +137,7 @@ export async function runAnalysisBacklog(
           openQuestion: r.openQuestion,
           participantsJson: JSON.stringify(r.participants),
           actionItemsJson: JSON.stringify(r.actionItems),
+          ...(await analysisBehavioralColumns(db, m.meetingId, r.behavioral)),
           model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
           status: 'completed',
           updatedAt: new Date().toISOString(),

@@ -134,3 +134,4 @@ export {
 } from './il-finance-2026'
 export * from './layout'
 export * from './relationship'
+export * from './behavioral'
