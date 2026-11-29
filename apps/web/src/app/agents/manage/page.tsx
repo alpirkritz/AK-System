@@ -6,6 +6,7 @@ import { trpc } from '@/lib/trpc'
 import { AgentConfigPanel } from '@/components/AgentConfigPanel'
 import { AgentRulesPanel } from '@/components/memory/AgentRulesPanel'
 import { EpisodesPanel } from '@/components/memory/EpisodesPanel'
+import { SlackCronPanel } from '@/components/slack/SlackCronPanel'
 
 interface AgentSummary {
   id: string
@@ -460,6 +461,10 @@ export default function AgentsManagePage() {
           </div>
         </div>
       )}
+
+      <div className="mt-6">
+        <SlackCronPanel />
+      </div>
 
       {/* Runtime Operations Section */}
       {!loadingList && agents.length > 0 && (

@@ -300,6 +300,7 @@ export {
   blockedBehavioralPersonIds,
   urgentBehavioralPushedToday,
 } from './services/behavioral-push'
+export { ingestSlackCache, type SlackCachePayload, type SlackCacheIngestResult } from './services/slack-cache-ingest'
 export { BEHAVIORAL_INSIGHT_KINDS, isBehavioralKind } from './services/behavioral-detectors'
 export { isGragMirrorEnabled, mirrorToGrag } from './services/harness-grag'
 export {

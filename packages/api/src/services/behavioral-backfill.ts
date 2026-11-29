@@ -5,7 +5,7 @@
  */
 import { and, asc, eq, gte, lt, sql } from 'drizzle-orm'
 import { GoogleGenerativeAI } from '@google/generative-ai'
-import { meetingAnalyses, meetingPeople, people, type getDb } from '@ak-system/database'
+import { meetingAnalyses, meetingPeople, people, slackDigestTags, type getDb } from '@ak-system/database'
 import {
   BEHAVIORAL_DAILY_TAG_CAP,
   BEHAVIORAL_MIN_TRANSCRIPT_CHARS,
@@ -44,7 +44,11 @@ export async function taggedToday(db: Db, now = new Date()): Promise<number> {
     .select({ n: sql<number>`count(*)` })
     .from(meetingAnalyses)
     .where(gte(meetingAnalyses.tagsAt, startOfLocalDay(now)))
-  return Number(row?.n ?? 0)
+  const [digests] = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(slackDigestTags)
+    .where(gte(slackDigestTags.tagsAt, startOfLocalDay(now)))
+  return Number(row?.n ?? 0) + Number(digests?.n ?? 0)
 }
 
 export async function pendingAnalysisCount(db: Db, now = new Date()): Promise<number> {

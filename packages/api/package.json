@@ -11,7 +11,8 @@
     "./lib/notification-store": "./src/lib/notification-store.ts",
     "./lib/task-priority": "./src/lib/task-priority.ts",
     "./lib/self-identity": "./src/lib/self-identity.ts",
-    "./services/slack": "./src/services/slack.ts"
+    "./services/slack": "./src/services/slack.ts",
+    "./services/slack-cron": "./src/services/slack-cron.ts"
   },
   "dependencies": {
     "@ak-system/database": "workspace:*",

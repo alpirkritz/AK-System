@@ -42,6 +42,7 @@ import {
   slackMessages,
   slackMembers,
   slackChannels,
+  slackDigestTags,
   slackConnections,
   personWorkspaces,
   identityQueue,
@@ -76,6 +77,7 @@ export async function resetDb() {
   await db.delete(slackMessages)
   await db.delete(slackMembers)
   await db.delete(slackChannels)
+  await db.delete(slackDigestTags)
   await db.delete(slackConnections)
   await db.delete(personTraitEvidence)
   await db.delete(personTraits)

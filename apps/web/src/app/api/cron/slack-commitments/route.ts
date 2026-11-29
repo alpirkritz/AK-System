@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
 import { buildCommitmentNotification, freshCommitments } from '@ak-system/api'
-import { scanSlackCommitments } from '@ak-system/api/services/slack'
+import { getSlackCronStatus, runSlackCron } from '@ak-system/api/services/slack-cron'
 import { createNotification } from '@/lib/notification-store'
 import { hasPositiveCount, reindexHarnessScopes } from '@/lib/harness-incremental'
 
@@ -27,14 +27,22 @@ async function run(request: NextRequest): Promise<NextResponse> {
     }
   }
   try {
-    const result = await scanSlackCommitments(getDb())
+    const db = getDb()
+    if (!(await getSlackCronStatus(db)).enabled) {
+      return NextResponse.json({ ok: true, skipped: 'disabled' })
+    }
+    const { result: run, scan } = await runSlackCron(db)
+    if (!scan) {
+      return NextResponse.json({ ok: false, error: run.errors.join('; ') || 'Slack scan failed', digests: run.digests }, { status: 500 })
+    }
+    const result = scan
     const fresh = freshCommitments(result.proposed)
     if (fresh.length > 0) {
       const { title, body } = buildCommitmentNotification(fresh)
       await createNotification({ title, body, url: '/commitments', type: 'system' })
     }
     await reindexHarnessScopes(['commitments'], hasPositiveCount(result))
-    return NextResponse.json({ ok: true, ...result })
+    return NextResponse.json({ ok: true, ...result, digests: run.digests, errors: run.errors })
   } catch (err) {
     console.error('[cron/slack-commitments]', err)
     const msg = err instanceof Error ? err.message : 'Slack commitment scan failed'

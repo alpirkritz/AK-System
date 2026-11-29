@@ -1170,6 +1170,9 @@ export const userSettings = pgTable('user_settings', {
   /** Bridge's own JID cached after last successful getBridgeStatus — used as fallback when bridge is offline during a group-commitment scan */
   whatsappSelfJid: text('whatsapp_self_jid'),
   /** ms timestamp (as text) of the newest slack_messages row already scanned for channel commitments */
+  slackCronEnabled: boolean('slack_cron_enabled').default(true),
+  slackCronLastRunAt: text('slack_cron_last_run_at'),
+  slackCronLastResult: text('slack_cron_last_result'),
   slackCommitmentScanCursor: text('slack_commitment_scan_cursor'),
   /** ms timestamp (as text) of the newest teams_messages row already scanned for commitments */
   teamsCommitmentScanCursor: text('teams_commitment_scan_cursor'),
@@ -1502,6 +1505,23 @@ export const slackChannels = pgTable('slack_channels', {
 }))
 
 /** Rolling archive of watched-channel messages for commitments/insights. */
+export const slackDigestTags = pgTable('slack_digest_tags', {
+  id: text('id').primaryKey(),
+  channelId: text('channel_id').notNull(),
+  day: text('day').notNull(),
+  personId: text('person_id'),
+  messageCount: integer('message_count').notNull().default(0),
+  improveTags: text('improve_tags'),
+  personTags: text('person_tags'),
+  tagsVersion: integer('tags_version').notNull().default(0),
+  tagsAt: text('tags_at'),
+  workspaceIds: text('workspace_ids'),
+  createdAt: text('created_at').notNull(),
+}, (table) => ({
+  channelDayUq: uniqueIndex('uq_slack_digest_tags_channel_day').on(table.channelId, table.day),
+  personIdx: index('idx_slack_digest_tags_person').on(table.personId),
+}))
+
 export const slackMessages = pgTable('slack_messages', {
   id: text('id').primaryKey(),
   teamId: text('team_id').notNull(),

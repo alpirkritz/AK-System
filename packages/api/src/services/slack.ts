@@ -379,7 +379,7 @@ async function setSlackCommitmentCursor(db: Db, ts: number): Promise<void> {
 }
 
 /** Resolves a Slack userId to a CRM person via person_external_ids or email. */
-async function findPersonBySlackUserId(db: Db, teamId: string, userId: string): Promise<string | null> {
+export async function findPersonBySlackUserId(db: Db, teamId: string, userId: string): Promise<string | null> {
   const [row] = await db
     .select({ personId: personExternalIds.personId })
     .from(personExternalIds)
@@ -403,7 +403,7 @@ export interface SlackCommitmentScanResult {
 /** First scan only looks this far back, so a fresh cache doesn't resurface 2024 promises. */
 const FIRST_SCAN_LOOKBACK_MS = 14 * 86_400_000
 
-function parseIds(json: string | null | undefined): string[] {
+export function parseIds(json: string | null | undefined): string[] {
   if (!json) return []
   try {
     const v = JSON.parse(json) as unknown

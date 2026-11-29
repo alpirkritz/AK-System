@@ -9,6 +9,7 @@ import { protectedProcedure, router } from '../trpc'
 import { people, personExternalIds, slackChannels, slackMembers, slackMessages } from '@ak-system/database'
 import { attachSlackMemberToPerson, slackMemberName, unlinkSlackMember } from '../services/slack-cache-ingest'
 import { slackBridgeStatus } from '../services/slack-capture'
+import { getSlackCronStatus, runSlackCron, setSlackCronEnabled } from '../services/slack-cron'
 import { peopleRouter } from './people'
 import {
   getActiveConnection,
@@ -18,6 +19,22 @@ import {
 } from '../services/slack'
 
 export const slackRouter = router({
+  /** Slack cron (commitment scan + behavioral digests): switch and last run. */
+  cronStatus: protectedProcedure.query(({ ctx }) => getSlackCronStatus(ctx.db)),
+
+  setCronEnabled: protectedProcedure
+    .input(z.object({ enabled: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      await setSlackCronEnabled(ctx.db, input.enabled)
+      return getSlackCronStatus(ctx.db)
+    }),
+
+  /** Run the same work as the cron right now. Works even when the schedule is switched off. */
+  runScan: protectedProcedure.mutation(async ({ ctx }) => {
+    const { result } = await runSlackCron(ctx.db)
+    return { result, status: await getSlackCronStatus(ctx.db) }
+  }),
+
   /**
    * Status of the desktop-cache bridge: whether any Slack data has arrived, and when.
    * docs/specs/local-chat-cache-ingest.md

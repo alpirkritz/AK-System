@@ -945,6 +945,11 @@ export const userSettings = sqliteTable('user_settings', {
   whatsappDailyDigestPrompt: text('whatsapp_daily_digest_prompt'), // null = code default for the evening digest
   whatsappGroupCommitmentScanCursor: text('whatsapp_group_commitment_scan_cursor'), // ms ts (as text) of the newest whatsapp_messages row already scanned for group commitments
   whatsappSelfJid: text('whatsapp_self_jid'), // bridge's own JID cached after last successful getBridgeStatus — fallback when bridge is offline during group-commitment scan
+  /** Owner switch for the Slack cron (commitment scan + behavioral digests). Null = on. */
+  slackCronEnabled: integer('slack_cron_enabled', { mode: 'boolean' }).default(true),
+  slackCronLastRunAt: text('slack_cron_last_run_at'),
+  /** JSON of the last run's result, or {"error": "..."} */
+  slackCronLastResult: text('slack_cron_last_result'),
   slackCommitmentScanCursor: text('slack_commitment_scan_cursor'), // ms ts (as text) of the newest slack_messages row already scanned for channel commitments
   teamsCommitmentScanCursor: text('teams_commitment_scan_cursor'), // ms ts (as text) of the newest teams_messages row already scanned
   updatedAt: text('updated_at').notNull(),
@@ -1356,6 +1361,26 @@ export const slackMessages = sqliteTable('slack_messages', {
 }, (table) => ({
   channelTsUq: uniqueIndex('uq_slack_messages_channel_ts').on(table.channelId, table.slackTs),
   channelTsIdx: index('idx_slack_messages_channel_ts').on(table.channelId, table.ts),
+}))
+
+/** One row per Slack channel/DM per local day: behavioral tags from that day's digest (spec: harness-behavioral-insights). */
+export const slackDigestTags = sqliteTable('slack_digest_tags', {
+  id: text('id').primaryKey(),
+  channelId: text('channel_id').notNull(),
+  /** YYYY-MM-DD */
+  day: text('day').notNull(),
+  /** DM counterpart; null for channels and group DMs (no single person to attribute to). */
+  personId: text('person_id'),
+  messageCount: integer('message_count').notNull().default(0),
+  improveTags: text('improve_tags'),
+  personTags: text('person_tags'),
+  tagsVersion: integer('tags_version').notNull().default(0),
+  tagsAt: text('tags_at'),
+  workspaceIds: text('workspace_ids'),
+  createdAt: text('created_at').notNull(),
+}, (table) => ({
+  channelDayUq: uniqueIndex('uq_slack_digest_tags_channel_day').on(table.channelId, table.day),
+  personIdx: index('idx_slack_digest_tags_person').on(table.personId),
 }))
 
 /** Slack workspace members seen by the bridge; the person link lives in person_external_ids (provider 'slack'). */

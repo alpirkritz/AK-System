@@ -321,6 +321,21 @@ const SLACK_TABLES = [
     deleted INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS slack_digest_tags (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    person_id TEXT,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    improve_tags TEXT,
+    person_tags TEXT,
+    tags_version INTEGER NOT NULL DEFAULT 0,
+    tags_at TEXT,
+    workspace_ids TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_slack_digest_tags_channel_day ON slack_digest_tags(channel_id, day)`,
+  `CREATE INDEX IF NOT EXISTS idx_slack_digest_tags_person ON slack_digest_tags(person_id)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS uq_slack_messages_channel_ts ON slack_messages(channel_id, slack_ts)`,
   `CREATE INDEX IF NOT EXISTS idx_slack_messages_channel_ts ON slack_messages(channel_id, ts)`,
   `CREATE TABLE IF NOT EXISTS slack_members (
@@ -1811,6 +1826,9 @@ function applySqliteMigrations(sqlite: Database) {
     'ALTER TABLE person_email_threads ADD COLUMN reply_need TEXT',
     'ALTER TABLE person_email_threads ADD COLUMN reply_need_at TEXT',
     'ALTER TABLE user_settings ADD COLUMN slack_commitment_scan_cursor TEXT',
+    'ALTER TABLE user_settings ADD COLUMN slack_cron_enabled INTEGER DEFAULT 1',
+    'ALTER TABLE user_settings ADD COLUMN slack_cron_last_run_at TEXT',
+    'ALTER TABLE user_settings ADD COLUMN slack_cron_last_result TEXT',
     'ALTER TABLE user_settings ADD COLUMN teams_commitment_scan_cursor TEXT',
     'ALTER TABLE identity_queue ADD COLUMN email TEXT',
     'ALTER TABLE people ADD COLUMN attention_ack_at TEXT',
@@ -1992,6 +2010,7 @@ export const whatsappMessages = schema.whatsappMessages
 export const slackConnections = schema.slackConnections
 export const slackChannels = schema.slackChannels
 export const slackMessages = schema.slackMessages
+export const slackDigestTags = schema.slackDigestTags
 export const slackMembers = schema.slackMembers
 export const teamsChats = schema.teamsChats
 export const teamsMessages = schema.teamsMessages
@@ -2088,6 +2107,7 @@ export type CommitmentOwner = (typeof schemaPg.COMMITMENT_OWNERS)[number]
 export type SlackConnection = typeof schemaPg.slackConnections.$inferSelect
 export type SlackChannel = typeof schemaPg.slackChannels.$inferSelect
 export type SlackMessage = typeof schemaPg.slackMessages.$inferSelect
+export type SlackDigestTag = typeof schemaPg.slackDigestTags.$inferSelect
 export type SlackMember = typeof schemaPg.slackMembers.$inferSelect
 export type TeamsChat = typeof schemaPg.teamsChats.$inferSelect
 export type TeamsMessage = typeof schemaPg.teamsMessages.$inferSelect

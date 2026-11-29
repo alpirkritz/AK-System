@@ -4,10 +4,11 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { trpc } from '@/lib/trpc'
 import { SlackPeoplePanel } from './SlackPeoplePanel'
+import { SlackCronPanel } from '@/components/slack/SlackCronPanel'
 
 const NO_CHANNELS: never[] = []
 
-type Tab = 'connection' | 'channels' | 'people'
+type Tab = 'connection' | 'channels' | 'people' | 'schedule'
 
 function Toggle({
   checked,
@@ -157,6 +158,7 @@ export default function SlackSettingsPage() {
     { id: 'connection', label: 'חיבור' },
     { id: 'channels', label: 'שיחות' },
     { id: 'people', label: 'אנשים מסלאק' },
+    { id: 'schedule', label: 'סריקה אוטומטית' },
   ]
 
   return (
@@ -407,6 +409,9 @@ export default function SlackSettingsPage() {
 
       {/* ── People tab ───────────────────────────────────────────────── */}
       {tab === 'people' && <SlackPeoplePanel />}
+
+      {/* ── Schedule tab ─────────────────────────────────────────────── */}
+      {tab === 'schedule' && <SlackCronPanel />}
     </div>
   )
 }

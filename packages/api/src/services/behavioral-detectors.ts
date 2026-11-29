@@ -7,7 +7,7 @@
  * (`people.harness_behavioral = false`) or is the owner never gets one.
  */
 import { and, eq, gte, inArray } from 'drizzle-orm'
-import { meetingAnalyses, meetingPeople, meetings, people, type getDb } from '@ak-system/database'
+import { meetingAnalyses, meetingPeople, meetings, people, slackDigestTags, type getDb } from '@ak-system/database'
 import {
   BEHAVIORAL_TAGS_VERSION,
   BEHAVIORAL_WINDOW_DAYS,
@@ -56,6 +56,8 @@ export interface AnalysisFact {
   personTags: StoredPersonTag[]
   hasActionItems: boolean
   workspaceIds: string[]
+  /** Where the conversation happened. Slack digests have no score and no action items. */
+  origin: 'meeting' | 'slack'
   /** The non-owner attendees of the meeting. */
   personIds: string[]
 }
@@ -78,6 +80,7 @@ function parseArray(raw: string | null): unknown[] {
 /** Tagged, completed analyses in the window, each with its non-owner attendees. */
 export async function loadAnalysisFacts(db: Db, now: Date): Promise<AnalysisFact[]> {
   const since = new Date(now.getTime() - BEHAVIORAL_WINDOW_DAYS * 86400000).toISOString()
+  const slackFacts = await loadSlackFacts(db, since)
   const rows = await db
     .select({
       id: meetingAnalyses.id,
@@ -99,7 +102,7 @@ export async function loadAnalysisFacts(db: Db, now: Date): Promise<AnalysisFact
         gte(meetingAnalyses.tagsVersion, BEHAVIORAL_TAGS_VERSION),
       ),
     )
-  if (rows.length === 0) return []
+  if (rows.length === 0) return slackFacts
 
   const links = await db
     .select({ meetingId: meetingPeople.meetingId, personId: meetingPeople.personId })
@@ -112,7 +115,8 @@ export async function loadAnalysisFacts(db: Db, now: Date): Promise<AnalysisFact
     byMeeting.set(l.meetingId, [...(byMeeting.get(l.meetingId) ?? []), l.personId])
   }
 
-  return rows.map((r) => ({
+  const meetingFacts: AnalysisFact[] = rows.map((r) => ({
+    origin: 'meeting' as const,
     id: r.id,
     meetingId: r.meetingId,
     date: (r.meetingDate || r.createdAt).slice(0, 10),
@@ -124,6 +128,28 @@ export async function loadAnalysisFacts(db: Db, now: Date): Promise<AnalysisFact
     hasActionItems: parseArray(r.actionItems).length > 0,
     workspaceIds: parseArray(r.workspaceIds).filter((x): x is string => typeof x === 'string'),
     personIds: byMeeting.get(r.meetingId) ?? [],
+  }))
+  return [...meetingFacts, ...slackFacts]
+}
+
+/** Tagged Slack digests in the window. Only DMs carry a person; channels contribute no person-level facts. */
+async function loadSlackFacts(db: Db, sinceIso: string): Promise<AnalysisFact[]> {
+  const selfIds = await getSelfPersonIds(db).catch(() => new Set<string>())
+  const rows = await db
+    .select()
+    .from(slackDigestTags)
+    .where(and(gte(slackDigestTags.tagsVersion, BEHAVIORAL_TAGS_VERSION), gte(slackDigestTags.day, sinceIso.slice(0, 10))))
+  return rows.map((r) => ({
+    origin: 'slack' as const,
+    id: r.id,
+    meetingId: r.channelId,
+    date: r.day,
+    score: null,
+    improveTags: parseArray(r.improveTags).filter(isSelfTag),
+    personTags: (parseArray(r.personTags) as StoredPersonTag[]).filter((t) => t && isPersonTag(t.tag)),
+    hasActionItems: true,
+    workspaceIds: parseArray(r.workspaceIds).filter((x): x is string => typeof x === 'string'),
+    personIds: r.personId && !selfIds.has(r.personId) ? [r.personId] : [],
   }))
 }
 
@@ -141,7 +167,7 @@ function analysisSource(a: AnalysisFact, quote?: string | null): InsightSource &
   return {
     nodeId: nodeId('analysis', a.id),
     kind: 'analysis',
-    label: `שיחה ${shortDate(a.date)}`,
+    label: `${a.origin === 'slack' ? 'Slack' : 'שיחה'} ${shortDate(a.date)}`,
     analysisId: a.id,
     date: a.date,
     ...(quote ? { quote } : {}),
