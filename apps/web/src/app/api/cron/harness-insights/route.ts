@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { createServiceCaller } from '@/lib/api-caller'
-import { cronAuthorized, pushHarnessInsights } from '@/lib/harness-push'
+import { cronAuthorized, pushBehavioralInsights, pushHarnessInsights } from '@/lib/harness-push'
 import { refreshStaleProjectStandingsSafe } from '@/lib/harness-standing'
 
 /**
@@ -27,13 +27,17 @@ async function runHarnessInsights(request: NextRequest): Promise<NextResponse> {
     const standings = await refreshStaleProjectStandingsSafe()
     const reasoned = await caller.harness.runReasoner()
     const pushed = await pushHarnessInsights()
+    const behavioral = await pushBehavioralInsights().catch((err) => {
+      console.error('[cron] behavioral push failed', err)
+      return { sent: 0 }
+    })
     return NextResponse.json({
       ok: true,
       indexed: { nodes: indexed.nodes, edges: indexed.edges },
       standings,
       insights: reasoned.count,
       model: reasoned.model,
-      sent: pushed.sent,
+      sent: pushed.sent, behavioralSent: behavioral.sent,
       pushed: pushed.sent > 0,
       mode: pushed.mode,
       ...(pushed.sent === 0 ? { reason: 'no-new-insights' } : {}),

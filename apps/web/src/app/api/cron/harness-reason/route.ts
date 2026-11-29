@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { createServiceCaller } from '@/lib/api-caller'
-import { cronAuthorized, pushHarnessInsights } from '@/lib/harness-push'
+import { cronAuthorized, pushBehavioralInsights, pushHarnessInsights } from '@/lib/harness-push'
 
 /**
  * Cron (hourly): run the detectors over the incrementally-indexed world model and push.
@@ -22,7 +22,11 @@ async function run(request: NextRequest): Promise<NextResponse> {
     const caller = await createServiceCaller()
     const reasoned = await caller.harness.runReasoner({ phraseChangedOnly: true })
     const pushed = await pushHarnessInsights()
-    return NextResponse.json({ ok: true, insights: reasoned.count, created: reasoned.created, sent: pushed.sent, mode: pushed.mode })
+    const behavioral = await pushBehavioralInsights().catch((err) => {
+      console.error('[cron] behavioral push failed', err)
+      return { sent: 0 }
+    })
+    return NextResponse.json({ ok: true, insights: reasoned.count, created: reasoned.created, sent: pushed.sent, behavioralSent: behavioral.sent, mode: pushed.mode })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'harness reason failed'
     console.error('[cron/harness-reason]', message)

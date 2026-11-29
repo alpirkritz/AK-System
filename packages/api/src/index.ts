@@ -293,6 +293,14 @@ export {
   type InsightSource,
   type ReasonResult,
 } from './services/harness-reasoner'
+export {
+  BEHAVIORAL_PUSH_TYPE,
+  BEHAVIORAL_GENERIC_TEXT,
+  selectBehavioralToPush,
+  blockedBehavioralPersonIds,
+  urgentBehavioralPushedToday,
+} from './services/behavioral-push'
+export { BEHAVIORAL_INSIGHT_KINDS, isBehavioralKind } from './services/behavioral-detectors'
 export { isGragMirrorEnabled, mirrorToGrag } from './services/harness-grag'
 export {
   scanSlackCommitments,

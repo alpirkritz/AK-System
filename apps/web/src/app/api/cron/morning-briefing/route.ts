@@ -122,6 +122,12 @@ async function runMorningBriefing(request: NextRequest): Promise<NextResponse> {
         return []
       })
 
+    // This week's relationship narratives (one short paragraph per person), at most two.
+    const narrativeLines = await caller.harness
+      .insights({ limit: 50 })
+      .then((rows) => rows.filter((r) => r.kind === 'relationship_coaching').slice(0, 2).map((r) => `• ${r.title} — ${r.body}`))
+      .catch(() => [] as string[])
+
     // Housekeeping nudges never block the brief.
     const [profile, proposals] = await Promise.all([
       caller.ownerProfile.get().catch(() => null),
@@ -143,7 +149,7 @@ async function runMorningBriefing(request: NextRequest): Promise<NextResponse> {
       scopedEvents,
       dueTasks,
       formatFinanceBriefLines(financeInsights),
-      { includeDueTasks, coolingFlags, commitments, waiting, harnessLines: formatInsightLines(harnessInsights), reminderLines },
+      { includeDueTasks, coolingFlags, commitments, waiting, harnessLines: [...formatInsightLines(harnessInsights), ...narrativeLines], reminderLines },
     )
 
     const routed = await runEventAgentIfRouted('morning_briefing', {

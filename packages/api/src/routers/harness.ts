@@ -15,6 +15,7 @@ import { readHarnessStamps } from '../services/harness-stamps'
 import { projectContext, topicContext } from '../services/harness-entity-context'
 import { resolveNamedEntities } from '../services/memory-relevance'
 import { backfillAnalysisTags } from '../services/behavioral-backfill'
+import { personCoaching, setPersonBehavioral } from '../services/person-coaching'
 
 const severitySchema = z.enum(['info', 'attention', 'urgent'])
 const scopeSchema = z.enum(HARNESS_SCOPES as [HarnessScope, ...HarnessScope[]])
@@ -24,6 +25,19 @@ export const harnessRouter = router({
   backfillAnalysisTags: protectedProcedure
     .input(z.object({ limit: z.number().int().min(1).max(100).default(50) }).optional())
     .mutation(async ({ ctx, input }) => backfillAnalysisTags(ctx.db, { limit: input?.limit ?? 50 })),
+
+  /** Behavioral view of one person: tag counts per world over 30 days plus open behavioral insights. */
+  personCoaching: protectedProcedure
+    .input(z.object({ personId: z.string().min(1) }))
+    .query(({ ctx, input }) => personCoaching(ctx.db, input.personId)),
+
+  /** Mute or unmute behavioral insights for one person. */
+  setPersonBehavioral: protectedProcedure
+    .input(z.object({ personId: z.string().min(1), enabled: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      await setPersonBehavioral(ctx.db, input.personId, input.enabled)
+      return { ok: true as const }
+    }),
 
   /** Everything an agent needs about the current state of the world, in one read. */
   worldState: protectedProcedure

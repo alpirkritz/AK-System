@@ -8,6 +8,7 @@ import { trpc } from '@/lib/trpc'
 import { cn } from '@/lib/cn'
 import { WaitingView, flattenWaiting, type WaitingBuckets } from '@/components/waiting/WaitingList'
 import { PersonContextCard } from './PersonContextCard'
+import { PersonCoachingSection } from './PersonCoachingSection'
 
 type OpenTask = (taskId: string) => void
 type OpenCommitment = Parameters<typeof WaitingView>[0]['onOpenCommitment']
@@ -218,6 +219,8 @@ export function PersonMeetingTab({
             {hasContext && <PersonContextCard personId={personId} />}
           </section>
         )}
+
+        <PersonCoachingSection personId={personId} />
       </div>
 
       {/* Sticky capture bar: stays reachable while the lists scroll, clear of the phone's home indicator. */}

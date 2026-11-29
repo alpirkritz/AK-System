@@ -1,5 +1,14 @@
 import { eq, getDb, harnessInsights } from '@ak-system/database'
-import { formatInsightLines, listOpenInsights, selectInsightsToPush } from '@ak-system/api'
+import {
+  BEHAVIORAL_GENERIC_TEXT,
+  BEHAVIORAL_PUSH_TYPE,
+  blockedBehavioralPersonIds,
+  formatInsightLines,
+  listOpenInsights,
+  selectBehavioralToPush,
+  selectInsightsToPush,
+  urgentBehavioralPushedToday,
+} from '@ak-system/api'
 import { pushAssistantMessage } from '@/lib/push-notifications'
 import { runEventAgentIfRouted } from '@/lib/notification-event-runner'
 
@@ -33,6 +42,29 @@ export async function pushHarnessInsights(): Promise<{ sent: number; mode: 'agen
     await db.update(harnessInsights).set({ notifiedAt: nowIso }).where(eq(harnessInsights.id, insight.id))
   }
   return { sent: toSend.length, mode }
+}
+
+/**
+ * Behavioral insights: urgent now (max 1/day), attention as one Sunday digest (max 3).
+ * The text is deliberately generic; details live behind the app's own login.
+ */
+export async function pushBehavioralInsights(now = new Date()): Promise<{ sent: number }> {
+  const db = getDb()
+  const open = await listOpenInsights(db, { limit: 100, now })
+  const blocked = await blockedBehavioralPersonIds(db, open.map((i) => i.personId).filter((id): id is string => !!id))
+  const toSend = selectBehavioralToPush(open, {
+    now,
+    urgentPushedToday: await urgentBehavioralPushedToday(db, now),
+    blockedPersonIds: blocked,
+  })
+  if (toSend.length === 0) return { sent: 0 }
+
+  await pushAssistantMessage(BEHAVIORAL_GENERIC_TEXT, 'cron', { typeId: BEHAVIORAL_PUSH_TYPE, url: '/' })
+  const nowIso = now.toISOString()
+  for (const insight of toSend) {
+    await db.update(harnessInsights).set({ notifiedAt: nowIso }).where(eq(harnessInsights.id, insight.id))
+  }
+  return { sent: toSend.length }
 }
 
 /** Shared bearer check for cron routes. */

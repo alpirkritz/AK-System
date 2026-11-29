@@ -38,6 +38,8 @@ import { writeHarnessStamp } from './harness-stamps'
 import { getOwnerProfile } from './owner-profile'
 import { listNotionWorldDisagreements, listWorldConflicts } from './world-scope'
 import { createHash } from 'node:crypto'
+import { isBehavioralKind, runBehavioralDetectors } from './behavioral-detectors'
+import { openNarrativeKeys, weeklyNarrativeDrafts, type NarrativeWriter } from './behavioral-narrative'
 import { classifyAmbiguousReplyNeed, deterministicReplyNeed, type ReplyNeed } from './email-reply-need'
 
 type Db = ReturnType<typeof getDb>
@@ -991,9 +993,17 @@ export async function runDetectors(db: Db, now = new Date()): Promise<HarnessIns
       }
     }),
   )
-  return onePerPerson(results.flat().filter((d) => !(d.personId && selfIds.has(d.personId))))
+  const general = onePerPerson(results.flat().filter((d) => !(d.personId && selfIds.has(d.personId))))
     .sort((a, b) => b.score - a.score)
     .slice(0, MAX_INSIGHTS)
+  // Behavioral cards sit beside the person's structural card rather than competing with it.
+  let behavioral: HarnessInsightDraft[] = []
+  try {
+    behavioral = (await runBehavioralDetectors(db, now)).filter((d) => !(d.personId && selfIds.has(d.personId)))
+  } catch (err) {
+    console.warn('[harness-reasoner] behavioral detectors failed:', err)
+  }
+  return [...general, ...behavioral]
 }
 
 /**
@@ -1065,6 +1075,12 @@ export async function phraseInsights(
   drafts: HarnessInsightDraft[],
 ): Promise<{ insights: HarnessInsightDraft[]; model: string | null }> {
   if (drafts.length === 0) return { insights: drafts, model: null }
+  // Behavioral drafts carry verbatim quotes: never reworded by the LLM.
+  if (drafts.some((d) => isBehavioralKind(d.kind))) {
+    const verbatim = drafts.filter((d) => isBehavioralKind(d.kind))
+    const rest = await phraseInsights(drafts.filter((d) => !isBehavioralKind(d.kind)))
+    return { insights: [...rest.insights, ...verbatim].sort((a, b) => b.score - a.score), model: rest.model }
+  }
   const key = process.env.GEMINI_API_KEY
   if (!key) return { insights: drafts, model: null }
 
@@ -1276,7 +1292,7 @@ async function splitByChangedFacts(
 export async function reasonAndPersist(
   db: Db,
   now = new Date(),
-  options: { phraseChangedOnly?: boolean } = {},
+  options: { phraseChangedOnly?: boolean; narrativeWriter?: NarrativeWriter } = {},
 ): Promise<ReasonResult> {
   const stats = await insightKindStats(db, now)
   const drafts = applyDowngrades(await runDetectors(db, now), stats)
@@ -1290,8 +1306,15 @@ export async function reasonAndPersist(
   } else {
     ;({ insights, model } = await phraseInsights(drafts))
   }
+  // Weekly narratives: written once per ISO week; Gemini only phrases verified tag counts and quotes.
+  try {
+    insights = [...insights, ...(await weeklyNarrativeDrafts(db, now, options.narrativeWriter))]
+  } catch (err) {
+    console.warn('[harness-reasoner] weekly narrative failed:', err)
+  }
   const { created, updated } = await persistInsights(db, insights, now)
-  await retireStaleInsights(db, insights.map((i) => i.dedupeKey), now)
+  const keepKeys = [...insights.map((i) => i.dedupeKey), ...(await openNarrativeKeys(db))]
+  await retireStaleInsights(db, keepKeys, now)
   await writeHarnessStamp(db, 'harnessReasonedAt', now.toISOString())
   return { insights, created, updated, model }
 }
@@ -1401,7 +1424,8 @@ export async function closeInsightsForCommitment(db: Db, commitmentId: string): 
 export function selectInsightsToPush<T extends { severity: string; kind: string; notifiedAt: string | null }>(
   insights: T[],
 ): T[] {
-  const unpushed = insights.filter((insight) => !insight.notifiedAt)
+  // Behavioral kinds have their own gentler channel (behavioral-push.ts); never push their text here.
+  const unpushed = insights.filter((insight) => !insight.notifiedAt && !isBehavioralKind(insight.kind))
   const urgent = unpushed.filter((insight) => insight.severity === 'urgent').slice(0, 5)
   const attention = unpushed
     .filter((insight) => insight.severity === 'attention' && SITUATION_KIND_SET.has(insight.kind))

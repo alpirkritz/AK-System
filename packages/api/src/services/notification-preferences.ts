@@ -115,6 +115,14 @@ export const NOTIFICATION_TYPES: NotificationTypeDef[] = [
     defaultAgentId: '01_Hugo_orchestrator',
   },
   {
+    id: 'behavioral_insight',
+    category: 'cron',
+    label: 'תובנות על שיחות',
+    description: 'דפוסים חוזרים בשיחות שלך (דחוף: מיד, עד אחת ביום; השאר: סיכום אחד בימי ראשון). הטקסט במסך הנעילה כללי.',
+    availableChannels: ALL_CHANNELS,
+    schedulable: false,
+  },
+  {
     id: 'agent_run',
     category: 'agent',
     label: 'סוכנים מתוזמנים',
