@@ -205,8 +205,13 @@ describe('saveVoiceUpload with a chosen meeting', () => {
     expect(rec.projectId).toBe('other')
   })
 
-  it('rejects a meeting that does not exist', async () => {
-    await expect(upload({ meetingId: 'ghost' })).rejects.toThrow('הפגישה לא נמצאה')
+  it('saves as a standalone recording when the meeting no longer exists', async () => {
+    const db = getTestDb()
+    const { recordingId } = await upload({ meetingId: 'ghost', personIds: ['p2'] })
+    const [rec] = await db.select().from(voiceRecordings).where(eq(voiceRecordings.id, recordingId))
+    expect(rec.meetingId).toBeNull()
+    const linked = (await db.select().from(voiceRecordingPeople).where(eq(voiceRecordingPeople.recordingId, recordingId))).map((r) => r.personId)
+    expect(linked).toEqual(['p2'])
   })
 })
 

@@ -296,13 +296,16 @@ export async function registerStoredVoiceFile(db: Db, input: StoredVoiceFileInpu
       .select({ id: meetings.id, projectId: meetings.projectId })
       .from(meetings)
       .where(eq(meetings.id, input.meetingId))
-    if (!m) {
-      fs.rmSync(audioPath, { force: true })
-      throw new VoiceUploadError('הפגישה לא נמצאה')
+    // A meeting that no longer exists (deleted, replaced by a calendar re-sync, or an auto-created
+    // notes meeting that was dropped) must not block the upload: the audio is the irreplaceable
+    // part, so keep it as a standalone recording with the people/project the client sent.
+    if (m) {
+      meetingId = m.id
+      meetingProjectId = m.projectId
+      meetingPersonIds = await meetingAttendeeIds(db, m.id)
+    } else {
+      console.warn('[voice] upload referenced a missing meeting; saving as standalone', input.meetingId)
     }
-    meetingId = m.id
-    meetingProjectId = m.projectId
-    meetingPersonIds = await meetingAttendeeIds(db, m.id)
   }
 
   const at = new Date(input.now ?? Date.now()).toISOString()
