@@ -75,3 +75,40 @@ export function extractRefreshContext(state: StorageState): OutlookRefreshContex
 export function secondsUntilExpiry(bearer: OutlookBearer, now = Date.now()): number {
   return bearer.expiresAt - Math.floor(now / 1000)
 }
+
+/**
+ * Return a copy of the state with the Outlook access token (and optionally the
+ * refresh token) replaced after a silent refresh, so the next read uses the
+ * fresh token. Non-mutating.
+ */
+export function patchOutlookBearer(
+  state: StorageState,
+  next: { token: string; expiresOn: number; refreshToken?: string },
+): StorageState {
+  const clone: StorageState = JSON.parse(JSON.stringify(state))
+  for (const origin of clone.origins ?? []) {
+    for (const item of origin.localStorage ?? []) {
+      let v: Record<string, unknown>
+      try {
+        v = JSON.parse(item.value)
+      } catch {
+        continue
+      }
+      const target = v.target
+      if (
+        v.credentialType === 'AccessToken' &&
+        typeof target === 'string' &&
+        target.includes('https://outlook.office.com/') &&
+        target.includes('Mail.ReadWrite')
+      ) {
+        v.secret = next.token
+        v.expiresOn = String(next.expiresOn)
+        item.value = JSON.stringify(v)
+      } else if (next.refreshToken && v.credentialType === 'RefreshToken') {
+        v.secret = next.refreshToken
+        item.value = JSON.stringify(v)
+      }
+    }
+  }
+  return clone
+}
