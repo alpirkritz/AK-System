@@ -35,7 +35,7 @@ export async function callOutlook<T>(
   if (!res.ok) {
     throw new OutlookApiError(res.status, `Outlook ${init.method ?? 'GET'} ${path} -> ${res.status}`)
   }
-  if (res.status === 204) return undefined as T
+  if (res.status === 204 || res.status === 202) return undefined as T
   return (await res.json()) as T
 }
 
