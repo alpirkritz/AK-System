@@ -85,3 +85,8 @@ SHELL=/bin/bash
 # /agents/manage ▸ הגדרות והרצה) matches the current HH:MM.
 # Replaces /api/cron/agent-triggers, which still forwards here but is deprecated.
 */15 * * * * curl -sf -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/scheduled-agents >/dev/null 2>&1
+
+# Work connectors (MS 365 Outlook + Slack) — session kept alive, no official API
+# Calendar snapshot every 5 min; keep-alive refresh every 6h.
+3-59/5 * * * * curl -sf -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/outlook-calendar-sync >/dev/null 2>&1
+0 */6 * * * curl -sf --max-time 180 -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/connectors-refresh >/dev/null 2>&1

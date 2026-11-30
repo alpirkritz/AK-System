@@ -1985,3 +1985,55 @@ export type HarnessRun = typeof harnessRuns.$inferSelect
 export type FinanceDebt = typeof financeDebts.$inferSelect
 export type FinancePensionPolicy = typeof financePensionPolicies.$inferSelect
 export type FinanceCfoReport = typeof financeCfoReports.$inferSelect
+
+// --- Work connectors (MS 365 Outlook + Slack): SSO session state, calendar cache, staged writes ---
+export const ssoConnections = pgTable('sso_connections', {
+  id: text('id').primaryKey(),
+  provider: text('provider').notNull(), // 'outlook' | 'slack'
+  label: text('label').notNull(),
+  stateEncrypted: text('state_encrypted').notNull(), // base64 AES-256-GCM ciphertext
+  stateIv: text('state_iv').notNull(), // base64 IV
+  tokenExpiresAt: text('token_expires_at'), // ISO; outlook bearer / slack session expiry
+  realmId: text('realm_id'), // MS tenantId / Slack teamId
+  scopes: text('scopes'),
+  status: text('status').notNull().default('pending'), // pending|connected|needs_login|error
+  lastRefreshAt: text('last_refresh_at'),
+  lastRefreshOk: integer('last_refresh_ok'), // 0/1
+  lastError: text('last_error'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => ({
+  providerIdx: index('idx_sso_connections_provider').on(table.provider),
+}))
+
+export const outlookCalendarSnapshot = pgTable('outlook_calendar_snapshot', {
+  id: text('id').primaryKey(),
+  eventId: text('event_id').notNull(),
+  subject: text('subject'),
+  startAt: text('start_at'),
+  endAt: text('end_at'),
+  isAllDay: integer('is_all_day'),
+  location: text('location'),
+  organizer: text('organizer'),
+  responseStatus: text('response_status'),
+  webLink: text('web_link'),
+  raw: text('raw'),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => ({
+  eventIdx: uniqueIndex('uq_outlook_cal_event').on(table.eventId),
+  startIdx: index('idx_outlook_cal_start').on(table.startAt),
+}))
+
+export const connectorWriteActions = pgTable('connector_write_actions', {
+  id: text('id').primaryKey(),
+  provider: text('provider').notNull(),
+  kind: text('kind').notNull(),
+  payloadJson: text('payload_json').notNull(),
+  summary: text('summary').notNull(),
+  status: text('status').notNull().default('pending'), // pending|confirmed|done|failed|expired
+  createdAt: text('created_at').notNull(),
+  expiresAt: text('expires_at').notNull(),
+  confirmedAt: text('confirmed_at'),
+}, (table) => ({
+  statusIdx: index('idx_connector_write_actions_status').on(table.status),
+}))

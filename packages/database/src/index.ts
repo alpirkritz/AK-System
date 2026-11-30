@@ -1168,6 +1168,54 @@ const BANK_TABLES = [
   `CREATE INDEX IF NOT EXISTS idx_bank_accounts_connection_id ON bank_accounts(connection_id)`,
 ]
 
+const WORK_CONNECTORS_TABLES = [
+  `CREATE TABLE IF NOT EXISTS sso_connections (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    label TEXT NOT NULL,
+    state_encrypted TEXT NOT NULL,
+    state_iv TEXT NOT NULL,
+    token_expires_at TEXT,
+    realm_id TEXT,
+    scopes TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    last_refresh_at TEXT,
+    last_refresh_ok INTEGER,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_sso_connections_provider ON sso_connections(provider)`,
+  `CREATE TABLE IF NOT EXISTS outlook_calendar_snapshot (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    subject TEXT,
+    start_at TEXT,
+    end_at TEXT,
+    is_all_day INTEGER,
+    location TEXT,
+    organizer TEXT,
+    response_status TEXT,
+    web_link TEXT,
+    raw TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_outlook_cal_event ON outlook_calendar_snapshot(event_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_outlook_cal_start ON outlook_calendar_snapshot(start_at)`,
+  `CREATE TABLE IF NOT EXISTS connector_write_actions (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    confirmed_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_connector_write_actions_status ON connector_write_actions(status)`,
+]
+
 const PUSH_SUBSCRIPTIONS_TABLE = [
   `CREATE TABLE IF NOT EXISTS push_subscriptions (
     id TEXT PRIMARY KEY,
@@ -1727,6 +1775,9 @@ function applySqliteMigrations(sqlite: Database) {
   for (const sql of BANK_TABLES) {
     try { sqlite.prepare(sql).run() } catch (_) { /* ignore */ }
   }
+  for (const sql of WORK_CONNECTORS_TABLES) {
+    try { sqlite.prepare(sql).run() } catch (_) { /* ignore */ }
+  }
   for (const sql of FINANCE_CATEGORY_RULES_TABLE) {
     try { sqlite.prepare(sql).run() } catch (_) { /* ignore */ }
   }
@@ -2283,3 +2334,14 @@ export async function runMutation(q: Promise<unknown> | { run(): void }): Promis
 }
 
 export { desc, lt, lte, gt, gte, sql, eq, and, or, like, asc, isNull, inArray } from 'drizzle-orm'
+
+// --- Work connectors (MS 365 Outlook + Slack) ---
+export const ssoConnections = schema.ssoConnections
+export const outlookCalendarSnapshot = schema.outlookCalendarSnapshot
+export const connectorWriteActions = schema.connectorWriteActions
+export type SsoConnection = typeof schemaPg.ssoConnections.$inferSelect
+export type NewSsoConnection = typeof schemaPg.ssoConnections.$inferInsert
+export type OutlookCalendarSnapshot = typeof schemaPg.outlookCalendarSnapshot.$inferSelect
+export type NewOutlookCalendarSnapshot = typeof schemaPg.outlookCalendarSnapshot.$inferInsert
+export type ConnectorWriteAction = typeof schemaPg.connectorWriteActions.$inferSelect
+export type NewConnectorWriteAction = typeof schemaPg.connectorWriteActions.$inferInsert
