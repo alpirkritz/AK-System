@@ -43,12 +43,22 @@ client `9199bf20-…`:
   `@odata.nextLink`; Israel-time `Prefer` honored. No Conditional Access block from the Mac context.
 - The web client's **Graph** token does NOT carry Mail/Calendar scopes → REST v2.0 on
   `outlook.office.com` is the correct data plane, not Graph.
-- **Open:** whether the session works from **EC2's IP** (CA device/IP binding). First EC2 test.
+- **EC2 IP binding — RESOLVED (2026-11-30).** The Mac-captured state works from EC2's IP (mail +
+  calendar GET all 200). No Conditional Access device/IP binding → hybrid confirmed, no VNC needed.
+- **Live stack — VERIFIED (2026-11-30).** The real services end-to-end (store → token refresh → REST)
+  returned the real mailbox (Alpir.Kritzler@pizzahut.com, unread + subjects) and calendar (24 events
+  next 7d). Outlook path fully working.
 
-**Slack — TODO (phase 2b).** In the same captured browser session, open the Slack workspace, confirm
-SSO auto-login, and capture `storage_state`: the `xoxc-` web token (page/localStorage) + the `d`
-cookie. Feasibility probe (read-only): `conversations.list` / `auth.test` via the internal web API
-with the captured token+cookie. Report what works; stop on block.
+**Slack — DONE (2026-11-30), partially blocked by Enterprise Grid.** Captured in the same SSO login
+(`xoxc` token + `d` + `d-s` cookies). Live against Yum's Grid: `auth.test` ✅ and `search.messages` ✅,
+but `conversations.list` and `users.conversations` return `enterprise_is_restricted` — the org blocks
+channel/DM enumeration for **any** session token (Yum org policy, not a client choice). So within the
+session approach the Slack surface is **search-first** (`search.messages` + reading specific
+messages/threads, posting if allowed). `d-s` is required alongside `d` on Grid.
+
+**Principle (reaffirmed by Alpir 2026-11-30): no official API integration anywhere** — not an Azure
+app, not a Slack `xoxb` bot. Everything rides Alpir's own SSO session, captured once and **kept alive
+continuously on EC2**. Keeping the session alive (the refresh cron) is a first-class deliverable.
 
 ## Architecture (hybrid, shared across providers)
 
