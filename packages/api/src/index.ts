@@ -268,7 +268,7 @@ export {
   indexHarnessWorld,
   worldStateSummary,
   personSignals,
-  nodesInWindow,
+  reconcileHarnessGraph,
   HARNESS_SCOPES,
   type HarnessScope,
   type IndexResult,
@@ -283,12 +283,23 @@ export {
   inQuietHours,
   isValidHhmm,
   recordPushOutcome,
+  digestDue,
+  readDigestSentOn,
+  markDigestSent,
   type HarnessPushSettings,
   type PushGate,
 } from './services/harness-push-policy'
 export { harnessRunState, listRuns, recordRunPushed, type HarnessRunState, type HarnessState, type StoredRun } from './services/harness-runs'
 export { indexHarnessWorldLocked } from './services/harness-index-run'
 export { localDay } from './lib/local-day'
+export {
+  markSourceOk,
+  markSourceFailed,
+  readSources,
+  HARNESS_SOURCES,
+  type HarnessSource,
+  type SourceStatus,
+} from './services/harness-sources'
 export {
   runDetectors,
   phraseInsights,

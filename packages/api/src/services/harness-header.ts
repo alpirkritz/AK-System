@@ -5,6 +5,9 @@
 import { getDb } from '@ak-system/database'
 import { listOpenInsights, type StoredInsight } from './harness-reasoner'
 import { readHarnessStamps } from './harness-stamps'
+import { readSources } from './harness-sources'
+import { isBehavioralKind } from './behavioral-detectors'
+import { NARRATIVE_KIND } from './behavioral-narrative'
 import { harnessRunState, STALE_REASON_HOURS, type HarnessRunState } from './harness-runs'
 
 export { STALE_REASON_HOURS }
@@ -31,12 +34,20 @@ function agoLabel(mins: number | null): string {
 
 /** Pure renderer — exported for tests. Returns '' when the harness has never run. */
 export function renderHarnessHeader(
-  input: { insights: StoredInsight[]; indexedAt: string | null; reasonedAt: string | null; run?: HarnessRunState },
+  input: {
+    insights: StoredInsight[]
+    indexedAt: string | null
+    reasonedAt: string | null
+    run?: HarnessRunState
+    staleSources?: { source: string; lastOkAt: string | null }[]
+  },
   now = new Date(),
 ): string {
   const { indexedAt, reasonedAt } = input
   if (!reasonedAt && !indexedAt && input.insights.length === 0) return ''
-  const top = [...input.insights]
+  // Behavioral cards carry quotes from conversations; only the weekly narrative belongs in a prompt.
+  const top = input.insights
+    .filter((i) => !isBehavioralKind(i.kind) || i.kind === NARRATIVE_KIND)
     .sort((a, b) => (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0) || b.score - a.score)
     .slice(0, HEADER_INSIGHTS)
 
@@ -49,6 +60,11 @@ export function renderHarnessHeader(
   const degraded = input.run?.state === 'degraded'
   if (stale) {
     lines.push('⚠️ התמונה ישנה — קרא ל-get_harness_insights לפני שאתה נשען עליה. אל תאמר שאין תובנות פתוחות.')
+  }
+  const blind = input.staleSources ?? []
+  if (blind.length > 0) {
+    const list = blind.map((s) => `${s.source} (${agoLabel(minutesAgo(s.lastOkAt, now))})`).join(', ')
+    lines.push(`⚠️ מקורות לא מעודכנים: ${list}. אל תאמר שמישהו לא כתב בערוץ שלא מעודכן.`)
   }
   if (degraded) {
     lines.push(`⚠️ חלק מהבדיקות נכשלות (${input.run?.failingDetectors.join(', ')}) — התמונה חלקית. אל תאמר שאין תובנות פתוחות.`)
@@ -82,8 +98,9 @@ export async function buildHarnessHeader(db?: Db, now = new Date()): Promise<str
     // Before the first recorded run there is no ledger to read; the stamps alone decide, as before.
     const run = await harnessRunState(db, insights.length, now)
     const known = run.state !== 'never_ran'
+    const staleSources = (await readSources(db, now)).filter((s) => s.state === 'stale').map((s) => ({ source: s.source, lastOkAt: s.lastOkAt }))
     return renderHarnessHeader(
-      { insights, indexedAt: stamps.indexedAt, reasonedAt: known ? run.lastReasonedAt : stamps.reasonedAt, ...(known ? { run } : {}) },
+      { insights, indexedAt: stamps.indexedAt, reasonedAt: known ? run.lastReasonedAt : stamps.reasonedAt, staleSources, ...(known ? { run } : {}) },
       now,
     )
   } catch (err) {

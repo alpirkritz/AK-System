@@ -1,7 +1,7 @@
 # Harness Phase 4 — new cross-domain insights, earned one at a time
 
 > **Slug:** `harness-new-insights`
-> **Status:** Draft v1 — awaiting owner approval
+> **Status:** v1, approved for implementation by the owner on 2026-11-30 ("develop the two harness items"). Implemented on `feat/harness-phase3`: the admission process, N1, N2 and N3 (all in shadow). N4 and N5 were measured and are not buildable today — see the table. Verdict and replay: `reports/harness-sources-and-insights.md`.
 > **Last Updated:** 2026-11-30
 > **Baseline:** `origin/main` @ `cc99b81` (release 18)
 > **Depends on:** `harness-hardening` (phases 1–2, in production). Candidates N2 and N5 also need `harness-sources-and-coverage` (source freshness) before they can go live.
@@ -66,11 +66,11 @@ Each candidate is a registry entry and a detector in `packages/api/src/services/
 
 | # | Kind | Rule | Today | Verdict |
 |---|---|---|---|---|
-| N1 | `promise_task_stalled` | An accepted commitment has a task; the task has been `not_started` for 21 days or more. One card per person. | 24 commitments | **Build first.** |
-| N2 | `chased_on_two_channels` | The same person is waiting for the owner's answer on two or more channels at once. | 4 people | **Build.** Needs source freshness. |
-| N3 | `quote_going_stale` | An issued quote, not converted, within 7 days of its valid-until date or up to 30 days past it. | 0 (one quote is 61 days past) | **Build**, small. |
-| N4 | `time_vs_priorities` | Weekly: the share of meeting hours per world over 14 days against the worlds of the owner's stated priorities. | unmeasured | **Measure only** (stage 0), then decide. |
-| N5 | `matter_without_owner` | A topic active on three or more channels within 7 days with no task and no commitment. | unmeasured | **Measure only.** Highest noise risk. |
+| N1 | `promise_task_stalled` | An accepted commitment has a task; the task has been `not_started` for 21 days or more. One card per person. | 24 commitments; replay: 6 people | **Built, in shadow.** |
+| N2 | `chased_on_two_channels` | The same person is waiting for the owner's answer on two or more channels at once. | 4 people; replay: 17 cards for 10 people in 30 days | **Built, in shadow.** |
+| N3 | `quote_going_stale` | An issued quote, not converted, within 7 days of its valid-until date or up to 30 days past it. | 0 (one quote is 61 days past) | **Built, in shadow.** No card until a quote nears its date. |
+| N4 | `time_vs_priorities` | Weekly: the share of meeting hours per world over 14 days against the worlds of the owner's stated priorities. | **Measured 2026-11-30: not possible.** The owner profile holds no priorities at all, so there is nothing to compare time against. (Hours by world can be computed: about 94% of attended meeting time in the last 8 weeks is in the employer world.) | **Waiting on the owner**: fill in priorities in the profile, then re-measure. |
+| N5 | `matter_without_owner` | A topic active on three or more channels within 7 days with no task and no commitment. | **Measured 2026-11-30: cannot fire.** All 709 topics with a source come from meetings only; no topic has a second kind of source. | **Dropped for now.** It needs topics extracted from WhatsApp groups, Slack and mail first — its own piece of work. |
 | N6 | `same_promise_twice` | The same promise made to two people or on two channels with no shared task. | 0 | **Dropped.** |
 | N7 | `owes_across_projects` | One person owes the owner in several projects. | 0 | **Dropped.** |
 
@@ -82,7 +82,7 @@ Domains: commitments × tasks.
 - [ ] Key `promise_task_stalled:<personId>` (or `:sender:<name>` / `:unassigned`, as `stale_commitment` does). `materialKey`: the commitment ids. `reopenOn: new_entity`, cooldown 14 days. Mutable per person.
 - [ ] Title: "{name} — {n} הבטחות שהפכו למשימה ולא התחילו". Body: the oldest two, each with who promised and the days since the task was created.
 - [ ] Severity: `urgent` only when the owner made the promise, a due date has passed, and the commitment is in a work world (same world rule as `stale_commitment`); otherwise `attention`.
-- [ ] **`stale_commitment` stops reporting commitments that have a task** in the same change, so a commitment is on exactly one of the two cards: no task → `stale_commitment`; task that never started → `promise_task_stalled`; task in progress or blocked → neither. On today's data that takes `stale_commitment` from 48 commitments over 17 people to 24 over 9. This is the "one out" for N1.
+- [ ] **`stale_commitment` stops reporting commitments that have a task — once `promise_task_stalled` is live.** While N1 is in shadow nothing leaves the dashboard (the owner's "keep them all" holds); the moment the owner switches N1 to live, a commitment is on exactly one of the two cards: no task → `stale_commitment`; task that never started → `promise_task_stalled`; task in progress or blocked → neither. On today's data that takes `stale_commitment` from 48 commitments over 17 people to 24 over 9. This is the "one out" for N1.
 - [ ] "טיפלתי" with "סגור גם את ההתחייבות" closes the commitments as `done` and offers "סגור גם את המשימות" (off by default), which sets the linked tasks to `done` through `tasks.update` so Notion-synced tasks close there too.
 - [ ] Card actions gain "פתח משימה" linking to the oldest task.
 

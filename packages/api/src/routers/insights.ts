@@ -553,6 +553,10 @@ export const insightsRouter = router({
       return {
         lastContactAt,
         lastContactChannel,
+        // Which messaging channels the harness can see for this person (harness-sources-and-coverage).
+        coverage: attention?.coverage ?? [],
+        blindChannels: attention?.blindChannels ?? [],
+        canClaimSilence: attention?.canClaimSilence ?? true,
         cadence,
         sharedProjects,
         recentMeetingNotes,

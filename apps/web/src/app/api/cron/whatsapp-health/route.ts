@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
-import { runWhatsappHealthCheck } from '@ak-system/api'
+import { markSourceFailed, markSourceOk, runWhatsappHealthCheck } from '@ak-system/api'
 import { sendBrowserPush } from '@/lib/web-push'
 import { sendTelegramMessage } from '@/lib/telegram-bot'
 
@@ -47,6 +47,9 @@ async function run(request: NextRequest): Promise<NextResponse> {
         }
       }
     }
+    // A healthy bridge on a quiet day brings no message, so the health check vouches for the source too.
+    if (result.verdict?.healthy) await markSourceOk(getDb(), 'whatsapp')
+    else if (result.verdict?.problem) await markSourceFailed(getDb(), 'whatsapp', `bridge ${result.verdict.problem}`)
     return NextResponse.json({
       ok: true,
       skipped: result.skipped,

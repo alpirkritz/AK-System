@@ -10,6 +10,11 @@ import {
   meetings,
   people,
   personEmailThreads,
+  personExternalIds,
+  slackChannels,
+  slackMessages,
+  teamsChats,
+  teamsMessages,
   voiceRecordingPeople,
   voiceRecordings,
   whatsappDmMessages,
@@ -21,12 +26,17 @@ import { normalizeParticipantName, parseStoredParticipants } from '../lib/calend
 import { isSelfPersonName } from '../lib/self-identity'
 import { analysisSentiment, relationshipBoard, type RelationshipCard } from './warmth'
 import { localDay } from '../lib/local-day'
+import { readSourceStates, type SourceStates } from './harness-sources'
 
 type Db = ReturnType<typeof getDb>
 
 export type AttentionStatus = 'needs_1on1' | 'steady' | 'good'
 export type AttentionReason = 'tone_drop' | 'low_1on1' | 'quiet'
-export type ContactChannel = 'meeting' | 'whatsapp' | 'whatsapp_group' | 'recording' | 'email' | 'manual'
+export type ContactChannel = 'meeting' | 'whatsapp' | 'whatsapp_group' | 'recording' | 'email' | 'slack' | 'teams' | 'manual'
+/** Channels on which a message can be seen. A silence claim needs at least one of them covered. */
+export type MessagingChannel = 'email' | 'whatsapp' | 'slack' | 'teams'
+/** A person with no covered messaging channel can still be judged when the owner meets them this often. */
+export const MIN_MEETINGS_FOR_SILENCE = 3
 export type InteractionKind = 'one_on_one' | 'group' | 'direct'
 
 export interface Interaction {
@@ -68,6 +78,12 @@ export interface PersonAttention {
   suppressed: 'scheduled' | 'acknowledged' | null
   /** Analysed meetings behind the tone, newest first. */
   evidence: AttentionEvidence[]
+  /** Messaging channels the harness can see for this person right now (addressable and fresh). */
+  coverage: MessagingChannel[]
+  /** Channels that exist for this person but whose source is stale or was never synced. */
+  blindChannels: MessagingChannel[]
+  /** False when there is no covered channel and too few meetings: "quiet" would be a guess. */
+  canClaimSilence: boolean
 }
 
 export const WINDOW_DAYS = 180
@@ -139,6 +155,9 @@ export function evaluateAttention(input: {
   contactFrequencyDays: number | null
   ackAt: string | null
   next1on1Date: string | null
+  /** Omitted = every channel is taken as visible (pure callers and tests). */
+  coverage?: MessagingChannel[]
+  blindChannels?: MessagingChannel[]
 }): PersonAttention {
   const { today, contactFrequencyDays, ackAt, next1on1Date } = input
   const past = input.interactions.filter((i) => i.date <= today).sort((a, b) => b.date.localeCompare(a.date))
@@ -179,7 +198,12 @@ export function evaluateAttention(input: {
   const personal = past.filter((i) => i.kind !== 'group')
   // Any contact breaks a silence — a group meeting, a recording, a word in a shared WhatsApp
   // group. "Quiet" means we have not talked at all, not that we have not had a 1:1.
-  const quietDays = last ? daysBetween(last.date, today) : null
+  const coverage = input.coverage ?? null
+  const meetingCount = inWindow.filter((i) => i.channel === 'meeting').length
+  // Absence of data is not absence of contact: with no channel the harness can see, and too few
+  // meetings to stand in for one, it does not know whether this person has been quiet.
+  const canClaimSilence = coverage == null || coverage.length > 0 || meetingCount >= MIN_MEETINGS_FOR_SILENCE
+  const quietDays = last && canClaimSilence ? daysBetween(last.date, today) : null
   const personalDays = [...new Set(personal.filter((i) => i.date >= windowStart).map((i) => i.date))].sort()
   const gaps = personalDays.slice(1).map((d, idx) => daysBetween(personalDays[idx]!, d))
   const learnedGap = personalDays.length >= 3 ? median(gaps) : null
@@ -196,6 +220,9 @@ export function evaluateAttention(input: {
     next1on1Date,
     acknowledgedAt: ackAt,
     evidence,
+    coverage: coverage ?? [],
+    blindChannels: input.blindChannels ?? [],
+    canClaimSilence,
   }
   if (!isEligible(past, today, contactFrequencyDays)) {
     return { ...base, status: null, reasons: [], severity: 0, suppressed: null }
@@ -215,9 +242,11 @@ export function evaluateAttention(input: {
   }
   // Nobody I only ever meet in groups is "quiet" unless I asked for a rhythm with them.
   const wantsRhythm = contactFrequencyDays != null && contactFrequencyDays > 0
-  const quiet = quietDays != null
-    ? (personal.length > 0 || wantsRhythm) && quietDays > QUIET_FACTOR * expectedGapDays
-    : wantsRhythm
+  const quiet = !canClaimSilence
+    ? false
+    : quietDays != null
+      ? (personal.length > 0 || wantsRhythm) && quietDays > QUIET_FACTOR * expectedGapDays
+      : wantsRhythm
   if (quiet) {
     reasons.push('quiet')
     severity += quietDays != null ? quietDays / expectedGapDays - 1 : QUIET_FACTOR
@@ -264,9 +293,10 @@ export interface AttentionPerson {
  */
 export async function loadAttention(
   db: Db,
-  opts: { personIds?: string[]; now?: Date } = {},
+  opts: { personIds?: string[]; now?: Date; sourceStates?: SourceStates } = {},
 ): Promise<Map<string, PersonAttention & AttentionPerson>> {
   const now = opts.now ?? new Date()
+  const sourceStates = opts.sourceStates ?? (await readSourceStates(db, now))
   // The owner's day, not UTC's: a message at 01:00 local time belongs to that local day.
   const today = localDay(now)
   const from = addDays(today, -LOOKBACK_DAYS)
@@ -346,6 +376,95 @@ export async function loadAttention(
     .innerJoin(voiceRecordings, eq(voiceRecordings.id, voiceRecordingPeople.recordingId))
     .where(and(gte(voiceRecordings.createdAt, from), ...(scoped ? [inArray(voiceRecordingPeople.personId, scoped)] : [])))
 
+  // Slack: direct messages with a person the owner linked to a Slack user. Channels and group DMs
+  // are not a conversation with any one person.
+  const slackIds = await db
+    .select({ personId: personExternalIds.personId, externalId: personExternalIds.externalId })
+    .from(personExternalIds)
+    .where(and(eq(personExternalIds.provider, 'slack'), ...(scoped ? [inArray(personExternalIds.personId, scoped)] : [])))
+  const personBySlackUser = new Map(slackIds.map((r) => [r.externalId, r.personId]))
+  const slackDays: { personId: string; ts: number }[] = []
+  if (personBySlackUser.size > 0) {
+    const dmChannels = await db
+      .select({ channelId: slackChannels.channelId, memberIds: slackChannels.memberIds })
+      .from(slackChannels)
+      .where(eq(slackChannels.kind, 'dm'))
+    const personByChannel = new Map<string, string>()
+    for (const channel of dmChannels) {
+      let members: unknown = []
+      try {
+        members = JSON.parse(channel.memberIds ?? '[]')
+      } catch {
+        continue
+      }
+      const hit = (Array.isArray(members) ? members : []).map((m) => personBySlackUser.get(String(m))).find((id): id is string => !!id)
+      if (hit) personByChannel.set(channel.channelId, hit)
+    }
+    const channelIds = [...personByChannel.keys()]
+    for (let i = 0; i < channelIds.length; i += 200) {
+      const rows = await db
+        .select({ channelId: slackMessages.channelId, ts: slackMessages.ts })
+        .from(slackMessages)
+        .where(and(inArray(slackMessages.channelId, channelIds.slice(i, i + 200)), gte(slackMessages.ts, fromMs), eq(slackMessages.deleted, false)))
+      for (const row of rows) slackDays.push({ personId: personByChannel.get(row.channelId) as string, ts: row.ts })
+    }
+  }
+
+  // Teams: a message from the person's address, or any message in a chat whose only other member
+  // is unmistakably this person. Nothing has arrived from Teams yet; this starts counting when it does.
+  const teamsDays: { personId: string; ts: number }[] = []
+  const teamsRows = await db
+    .select({ chatId: teamsMessages.chatId, fromEmail: teamsMessages.fromEmail, ts: teamsMessages.ts })
+    .from(teamsMessages)
+    .where(and(gte(teamsMessages.ts, fromMs), eq(teamsMessages.deleted, false)))
+  if (teamsRows.length > 0) {
+    const personByEmail = new Map(personRows.filter((p) => p.email).map((p) => [(p.email as string).toLowerCase(), p.id]))
+    const idsByName = new Map<string, string[]>()
+    for (const p of personRows) {
+      const key = normalizeParticipantName(p.name)
+      idsByName.set(key, [...(idsByName.get(key) ?? []), p.id])
+    }
+    const personByChat = new Map<string, string>()
+    for (const chat of await db.select({ chatId: teamsChats.chatId, memberNames: teamsChats.memberNames }).from(teamsChats)) {
+      let names: unknown = []
+      try {
+        names = JSON.parse(chat.memberNames ?? '[]')
+      } catch {
+        continue
+      }
+      const others = (Array.isArray(names) ? names : []).map(String).filter((n) => !isSelfPersonName(n))
+      if (others.length !== 1) continue
+      const matches = idsByName.get(normalizeParticipantName(others[0])) ?? []
+      if (matches.length === 1) personByChat.set(chat.chatId, matches[0])
+    }
+    for (const row of teamsRows) {
+      const personId = personByChat.get(row.chatId) ?? (row.fromEmail ? personByEmail.get(row.fromEmail.toLowerCase()) : undefined)
+      if (personId) teamsDays.push({ personId, ts: row.ts })
+    }
+  }
+
+  // Which messaging channels exist for each person, and which of them the harness can see today.
+  const emailIdRows = await db
+    .select({ personId: personExternalIds.personId })
+    .from(personExternalIds)
+    .where(and(eq(personExternalIds.provider, 'email'), ...(scoped ? [inArray(personExternalIds.personId, scoped)] : [])))
+  const hasEmailId = new Set(emailIdRows.map((r) => r.personId))
+  const hasWhatsapp = new Set([...jidLinks.map((l) => l.personId), ...dms.map((m) => m.personId)])
+  const hasSlack = new Set(slackIds.map((r) => r.personId))
+  const hasTeams = new Set(teamsDays.map((t) => t.personId))
+  const fresh: Record<MessagingChannel, boolean> = {
+    email: sourceStates.gmail === 'ok' || sourceStates.outlook_mail === 'ok',
+    whatsapp: sourceStates.whatsapp === 'ok',
+    slack: sourceStates.slack === 'ok',
+    teams: sourceStates.teams === 'ok',
+  }
+  const channelsOf = (p: (typeof personRows)[number]): MessagingChannel[] => [
+    ...(p.email || hasEmailId.has(p.id) ? (['email'] as const) : []),
+    ...(hasWhatsapp.has(p.id) ? (['whatsapp'] as const) : []),
+    ...(hasSlack.has(p.id) ? (['slack'] as const) : []),
+    ...(hasTeams.has(p.id) ? (['teams'] as const) : []),
+  ]
+
   const byPerson = new Map<string, Interaction[]>(ids.map((id) => [id, []]))
   const next1on1 = new Map<string, string>()
   const seenMeeting = new Set<string>()
@@ -392,16 +511,28 @@ export async function loadAttention(
     const date = r.createdAt.slice(0, 10)
     if (date <= today) byPerson.get(r.personId)?.push({ date, kind: 'direct', channel: 'recording' })
   }
+  for (const [channel, rows] of [['slack', slackDays], ['teams', teamsDays]] as const) {
+    for (const m of rows) {
+      const date = localDay(m.ts)
+      const key = `${m.personId}:${channel}:${date}`
+      if (seenDay.has(key) || date > today) continue
+      seenDay.add(key)
+      byPerson.get(m.personId)?.push({ date, kind: 'direct', channel })
+    }
+  }
 
   for (const p of personRows) {
     const list = byPerson.get(p.id)!
     const manual = p.lastContact?.slice(0, 10)
     if (manual && /^\d{4}-\d{2}-\d{2}$/.test(manual) && manual <= today) list.push({ date: manual, kind: 'direct', channel: 'manual' })
+    const channels = channelsOf(p)
     out.set(p.id, {
       id: p.id,
       name: p.name,
       email: p.email ?? null,
       ...evaluateAttention({
+        coverage: channels.filter((c) => fresh[c]),
+        blindChannels: channels.filter((c) => !fresh[c]),
         interactions: list,
         today,
         contactFrequencyDays: p.contactFrequencyDays ?? null,

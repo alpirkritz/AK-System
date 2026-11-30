@@ -15,8 +15,11 @@
  * writes them. Ranking and capping are not done here; they happen when the list is read.
  */
 import { createHash } from 'node:crypto'
-import { eq, inArray, like, or } from 'drizzle-orm'
-import { harnessInsights, userSettings, type getDb } from '@ak-system/database'
+import { eq, inArray, isNotNull, like, or } from 'drizzle-orm'
+import { commitments, harnessInsights, meetings, projects, salesDocuments, userSettings, type getDb } from '@ak-system/database'
+
+/** Entity kinds whose ids can be checked for existence. Ids of other kinds are kept as they are. */
+const EXISTENCE = { commitment: commitments, meeting: meetings, project: projects, invoice: salesDocuments } as const
 import { CONSTANT_KEY_KINDS, kindConfig, type KindConfig } from './harness-registry'
 
 type Db = ReturnType<typeof getDb>
@@ -565,4 +568,44 @@ export async function seedLifecycleFields(db: Db): Promise<number> {
     seeded++
   }
   return seeded
+}
+
+// ─── Pruning what the owner closed but no longer exists ────────────────────
+
+/**
+ * `closedMaterialKey` remembers every item the owner closed on a card. Items that were since
+ * deleted would inflate it for ever, and the `threshold` rule ("half as many new items as were
+ * closed") would be measured against things that are gone.
+ */
+export async function pruneClosedMaterial(db: Db): Promise<number> {
+  const rows = await db
+    .select({ id: harnessInsights.id, closedMaterialKey: harnessInsights.closedMaterialKey })
+    .from(harnessInsights)
+    .where(isNotNull(harnessInsights.closedMaterialKey))
+  const wanted = new Map<string, Set<string>>()
+  for (const r of rows) {
+    for (const id of parseIdList(r.closedMaterialKey) ?? []) {
+      const cut = id.indexOf(':')
+      const prefix = id.slice(0, cut)
+      if (cut > 0 && prefix in EXISTENCE) wanted.set(prefix, (wanted.get(prefix) ?? new Set()).add(id.slice(cut + 1)))
+    }
+  }
+  const alive = new Set<string>()
+  for (const [prefix, ids] of wanted) {
+    const table = EXISTENCE[prefix as keyof typeof EXISTENCE]
+    const list = [...ids]
+    for (let i = 0; i < list.length; i += 200) {
+      const found = await db.select({ id: table.id }).from(table).where(inArray(table.id, list.slice(i, i + 200)))
+      for (const f of found) alive.add(`${prefix}:${f.id}`)
+    }
+  }
+  let pruned = 0
+  for (const r of rows) {
+    const ids = parseIdList(r.closedMaterialKey) ?? []
+    const kept = ids.filter((id) => !(id.slice(0, id.indexOf(':')) in EXISTENCE) || alive.has(id))
+    if (kept.length === ids.length) continue
+    pruned += ids.length - kept.length
+    await db.update(harnessInsights).set({ closedMaterialKey: JSON.stringify(kept) }).where(eq(harnessInsights.id, r.id))
+  }
+  return pruned
 }

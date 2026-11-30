@@ -1,4 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
+import { getDb } from '@ak-system/database'
+import { markSourceFailed, markSourceOk } from '@ak-system/api'
 import { createServiceCaller } from '@/lib/api-caller'
 import { hasPositiveCount, reindexHarnessScopes } from '@/lib/harness-incremental'
 
@@ -38,10 +40,12 @@ async function runNotionSync(request: NextRequest): Promise<NextResponse> {
       }),
     )
     await reindexHarnessScopes(['meetings'], hasPositiveCount({ tasksResult, graphResult }))
+    await markSourceOk(getDb(), 'notion')
     return NextResponse.json({ ok: true, tasks: tasksResult, graph: graphResult })
   } catch (err) {
     console.error('[cron/notion-sync]', err)
     const msg = err instanceof Error ? err.message : 'Notion sync failed'
+    await markSourceFailed(getDb(), 'notion', err instanceof Error ? err.message : 'sync failed')
     return NextResponse.json({ error: msg }, { status: 500 })
   }
 }

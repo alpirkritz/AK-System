@@ -446,6 +446,7 @@ const HARNESS_TABLES = [
     woken INTEGER NOT NULL DEFAULT 0,
     pushed INTEGER NOT NULL DEFAULT 0,
     hidden_by_cuts INTEGER NOT NULL DEFAULT 0,
+    visible INTEGER NOT NULL DEFAULT 0,
     model TEXT,
     error TEXT
   )`,
@@ -1884,6 +1885,13 @@ function applySqliteMigrations(sqlite: Database) {
     'ALTER TABLE user_settings ADD COLUMN harness_push_daily_max INTEGER NOT NULL DEFAULT 3',
     'ALTER TABLE user_settings ADD COLUMN harness_detector_modes TEXT',
     'ALTER TABLE commitments ADD COLUMN done_at TEXT',
+    // specs: harness-sources-and-coverage, harness-new-insights
+    'ALTER TABLE user_settings ADD COLUMN harness_source_stamps TEXT',
+    'ALTER TABLE user_settings ADD COLUMN harness_scope_stamps TEXT',
+    'ALTER TABLE user_settings ADD COLUMN harness_digest_sent_on TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN shadow_verdict TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN shadow_verdict_at TEXT',
+    'ALTER TABLE harness_runs ADD COLUMN visible INTEGER NOT NULL DEFAULT 0',
   ]) {
     try { sqlite.prepare(sql).run() } catch (_) { /* column already exists */ }
   }

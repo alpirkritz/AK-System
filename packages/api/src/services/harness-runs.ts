@@ -34,6 +34,8 @@ export interface HarnessRunCounts {
   woken: number
   pushed: number
   hiddenByCuts: number
+  /** Cards on the dashboard after the read-time cuts. */
+  visible: number
 }
 
 export const MIN_LOCK_ABANDON_MS = 15 * 60 * 1000
@@ -137,6 +139,7 @@ export async function finishRun(
       woken: result.counts?.woken ?? 0,
       pushed: result.counts?.pushed ?? 0,
       hiddenByCuts: result.counts?.hiddenByCuts ?? 0,
+      visible: result.counts?.visible ?? 0,
       model: result.model ?? null,
       error: result.error ?? null,
     })
@@ -206,6 +209,7 @@ export async function listRuns(db: Db, options: { limit?: number; lock?: Harness
       woken: r.woken,
       pushed: r.pushed,
       hiddenByCuts: r.hiddenByCuts,
+      visible: r.visible ?? 0,
     },
     model: r.model,
     error: r.error,

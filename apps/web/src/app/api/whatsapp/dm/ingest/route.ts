@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { verifyWhatsAppBridgeAuth } from '@/lib/whatsapp-bot'
 import { getDb } from '@ak-system/database'
-import { ingestDmMessages, type DmIngestMessage } from '@ak-system/api'
+import { ingestDmMessages, type DmIngestMessage, markSourceFailed, markSourceOk } from '@ak-system/api'
 
 /**
  * POST /api/whatsapp/dm/ingest — 1:1 messages from the bridge for allowlisted people.
@@ -25,9 +25,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
   try {
     const result = await ingestDmMessages(getDb(), messages)
+    await markSourceOk(getDb(), 'whatsapp')
     return NextResponse.json({ ok: true, ...result })
   } catch (err) {
     console.error('[whatsapp/dm/ingest]', err)
+    await markSourceFailed(getDb(), 'whatsapp', err instanceof Error ? err.message : 'sync failed')
     return NextResponse.json({ error: 'Insert failed' }, { status: 500 })
   }
 }

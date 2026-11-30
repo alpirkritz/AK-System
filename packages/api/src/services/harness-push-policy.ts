@@ -90,6 +90,34 @@ export async function harnessPushesToday(db: Db, now = new Date()): Promise<numb
   return stamps.size
 }
 
+/** The daily digest of "attention" cards goes out no earlier than this, local time. */
+export const DIGEST_HOUR = 9
+
+/**
+ * Is today's digest due? Once a day, on the first run at or after 09:00 local — or after the end
+ * of quiet hours when the owner's morning starts later than that.
+ */
+export function digestDue(now: Date, settings: Pick<HarnessPushSettings, 'quietStart' | 'quietEnd'>, sentOn: string | null): boolean {
+  if (sentOn === localDay(now)) return false
+  if (inQuietHours(now, settings)) return false
+  const quietEnd = minutes(settings.quietEnd, DEFAULT_QUIET_END)
+  // A quiet window that ends in the morning pushes the digest later; one that ends at night does not.
+  const earliest = Math.max(DIGEST_HOUR * 60, quietEnd < 12 * 60 ? quietEnd : 0)
+  return localMinuteOfDay(now) >= earliest
+}
+
+export async function readDigestSentOn(db: Db): Promise<string | null> {
+  const [row] = await db.select({ on: userSettings.harnessDigestSentOn }).from(userSettings).where(eq(userSettings.id, SETTINGS_ID)).limit(1)
+  return row?.on ?? null
+}
+
+export async function markDigestSent(db: Db, now = new Date()): Promise<void> {
+  const [row] = await db.select({ id: userSettings.id }).from(userSettings).where(eq(userSettings.id, SETTINGS_ID)).limit(1)
+  const on = localDay(now)
+  if (row) await db.update(userSettings).set({ harnessDigestSentOn: on }).where(eq(userSettings.id, SETTINGS_ID))
+  else await db.insert(userSettings).values({ id: SETTINGS_ID, harnessDigestSentOn: on, updatedAt: now.toISOString() })
+}
+
 export type PushGate = 'send' | 'quiet_hours' | 'daily_budget'
 
 export function harnessPushGate(now: Date, settings: HarnessPushSettings, pushedToday: number): PushGate {

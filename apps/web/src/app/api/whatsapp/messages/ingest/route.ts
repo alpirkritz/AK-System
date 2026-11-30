@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { verifyWhatsAppBridgeAuth } from '@/lib/whatsapp-bot'
 import { getDb, whatsappGroups, whatsappMessages, eq, and, inArray } from '@ak-system/database'
-import { normalizeWhatsappTs } from '@ak-system/api'
+import { normalizeWhatsappTs, markSourceFailed, markSourceOk } from '@ak-system/api'
 
 interface IngestMessage {
   id: string
@@ -100,5 +100,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Insert failed' }, { status: 500 })
   }
 
+  await markSourceOk(getDb(), 'whatsapp')
   return NextResponse.json({ ok: true, stored: rows.length })
 }

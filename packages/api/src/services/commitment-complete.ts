@@ -56,3 +56,22 @@ export async function completeCommitmentsOfInsight(db: Db, insightId: string, no
   }
   return done
 }
+
+/** Open tasks behind the commitments a card is about ("סגור גם את המשימות"). The caller closes them. */
+export async function completeTasksOfInsight(db: Db, insightId: string): Promise<string[]> {
+  const [row] = await db.select({ materialKey: harnessInsights.materialKey }).from(harnessInsights).where(eq(harnessInsights.id, insightId))
+  let ids: unknown = []
+  try {
+    ids = JSON.parse(row?.materialKey ?? '[]')
+  } catch {
+    return []
+  }
+  const commitmentIds = (Array.isArray(ids) ? ids : []).filter((id): id is string => typeof id === 'string' && id.startsWith('commitment:')).map((id) => id.slice('commitment:'.length))
+  if (commitmentIds.length === 0) return []
+  const rows = await db
+    .select({ taskId: tasks.id, status: tasks.status })
+    .from(commitments)
+    .innerJoin(tasks, eq(tasks.id, commitments.taskId))
+    .where(inArray(commitments.id, commitmentIds))
+  return [...new Set(rows.filter((r) => !CLOSED_TASK_STATUSES.includes(r.status)).map((r) => r.taskId))]
+}

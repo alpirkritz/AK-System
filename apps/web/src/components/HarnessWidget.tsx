@@ -1,8 +1,9 @@
 'use client'
 
-import { memo, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
-import { HARNESS_CARD_LABELS as L, HARNESS_SNOOZE_OPTIONS, HARNESS_STATE_NOTICE } from '@ak-system/types'
+import { HARNESS_CARD_LABELS as L, HARNESS_SNOOZE_OPTIONS, HARNESS_SOURCE_LABELS, HARNESS_STATE_NOTICE } from '@ak-system/types'
 import { trpc } from '@/lib/trpc'
 
 type Severity = 'info' | 'attention' | 'urgent'
@@ -90,7 +91,7 @@ const SVG_LINK = (
 
 /** What the owner can say about a card. Each is a different statement, so each is a different button. */
 export type CardAction =
-  | { type: 'acted'; closeUnderlying: boolean }
+  | { type: 'acted'; closeUnderlying: boolean; closeTasks?: boolean }
   | { type: 'snooze'; days: 1 | 3 | 7 }
   | { type: 'dismiss'; reason: 'not_relevant' | 'wrong'; muteEntity: boolean }
 
@@ -101,15 +102,25 @@ const InsightCard = memo(function InsightCard({
   onAction,
   busy,
   downgraded,
+  focused,
 }: {
   insight: Insight
   onAction: (action: CardAction) => void
   busy: boolean
   downgraded: boolean
+  /** The card a push linked to: scrolled into view and outlined for a moment. */
+  focused: boolean
 }) {
   const [panel, setPanel] = useState<Panel>(null)
+  const ref = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (focused) ref.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [focused])
   const [closeUnderlying, setCloseUnderlying] = useState(true)
   const [mute, setMute] = useState(false)
+  const [closeTasks, setCloseTasks] = useState(false)
+  // Only this card is about commitments that already have a task.
+  const hasTasks = insight.kind === 'promise_task_stalled'
 
   const severity = severityOf(insight.severity)
   const projectSource = insight.sources.find((s) => s.kind === 'project')
@@ -119,6 +130,7 @@ const InsightCard = memo(function InsightCard({
 
   const open = (next: Exclude<Panel, null>) => {
     setMute(false)
+    setCloseTasks(false)
     setCloseUnderlying(true)
     setPanel((current) => (current === next ? null : next))
   }
@@ -129,9 +141,11 @@ const InsightCard = memo(function InsightCard({
 
   return (
     <article
+      ref={ref}
       className="card p-3 mb-2.5 border-r-2"
-      style={{ borderRightColor: color }}
+      style={{ borderRightColor: color, ...(focused ? { outline: '2px solid #2dd4bf', outlineOffset: 2 } : {}) }}
       aria-label={insight.title}
+      data-focused={focused ? 'true' : undefined}
       data-testid="harness-card"
       data-kind={insight.kind}
     >
@@ -236,7 +250,13 @@ const InsightCard = memo(function InsightCard({
                 <input type="checkbox" checked={closeUnderlying} onChange={(e) => setCloseUnderlying(e.target.checked)} />
                 {insight.commitmentCount === 1 ? L.closeCommitment : `${L.closeCommitments} (${insight.commitmentCount})`}
               </label>
-              <button type="button" className="btn btn-primary text-[12px] py-1 px-3" disabled={busy} onClick={() => onAction({ type: 'acted', closeUnderlying })}>
+              {hasTasks && (
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={closeTasks} onChange={(e) => setCloseTasks(e.target.checked)} />
+                  {L.closeTasks}
+                </label>
+              )}
+              <button type="button" className="btn btn-primary text-[12px] py-1 px-3" disabled={busy} onClick={() => onAction({ type: 'acted', closeUnderlying, closeTasks })}>
                 {L.confirm}
               </button>
             </>
@@ -283,6 +303,17 @@ export function HarnessWidget() {
   const [busyId, setBusyId] = useState<string | null>(null)
 
   const { data: insights = [], isLoading, refetch } = trpc.harness.insights.useQuery({ limit: 30 })
+  // A push links to its card: /?insight=<id>.
+  const focusId = useSearchParams()?.get('insight') ?? null
+  const focusInList = !!focusId && (insights as Insight[]).some((i) => i.id === focusId)
+  const { data: focusState } = trpc.harness.insightState.useQuery({ id: focusId ?? '' }, { enabled: !!focusId && !isLoading && !focusInList })
+  const focusClosed = !!focusId && !focusInList && !!focusState?.status && focusState.status !== 'open'
+  const [focusActive, setFocusActive] = useState(true)
+  useEffect(() => {
+    if (!focusInList) return
+    const timer = setTimeout(() => setFocusActive(false), 6000)
+    return () => clearTimeout(timer)
+  }, [focusInList])
   const { data: world } = trpc.harness.worldState.useQuery({ insightLimit: 1 })
   const downgradedKinds = new Set(
     ((world?.kindStats ?? []) as Array<{ kind: string; downgraded: boolean }>).filter((k) => k.downgraded).map((k) => k.kind),
@@ -302,15 +333,22 @@ export function HarnessWidget() {
 
   const run = (id: string, action: CardAction) => {
     setBusyId(id)
-    if (action.type === 'acted') acted.mutate({ id, closeUnderlying: action.closeUnderlying })
+    if (action.type === 'acted') acted.mutate({ id, closeUnderlying: action.closeUnderlying, closeTasks: action.closeTasks ?? false })
     else if (action.type === 'snooze') snooze.mutate({ id, days: action.days })
     else dismiss.mutate({ id, reason: action.reason, muteEntity: action.muteEntity })
   }
 
+  const staleSources = ((world?.staleSources ?? []) as Array<{ source: string }>).map((s) => HARNESS_SOURCE_LABELS[s.source] ?? s.source)
+  const closedNotice = focusClosed ? (
+    <div className="card px-3 py-2 mb-2.5 text-[12px] text-[#8593b3]" role="status" data-testid="harness-focus-closed">
+      {L.alreadyClosed}
+    </div>
+  ) : null
+
   if (isLoading) return null
   if (insights.length === 0) {
     const state = world?.state
-    if (state !== 'stale' && state !== 'degraded') return null
+    if (state !== 'stale' && state !== 'degraded') return closedNotice
     return (
       <section aria-label={L.insights} data-testid="harness-health-notice">
         <div
@@ -319,7 +357,10 @@ export function HarnessWidget() {
           role="status"
         >
           <span className="text-[#e8c547]">{SVG_LINK}</span>
-          <span className="text-[#c5d0e6]">{HARNESS_STATE_NOTICE[state]}</span>
+          <span className="text-[#c5d0e6]">
+            {HARNESS_STATE_NOTICE[state]}
+            {staleSources.length > 0 && ` ${L.staleSources}: ${staleSources.join(', ')}.`}
+          </span>
           {freshness && <span className="text-[11px] text-[#5a688c]">{freshness}</span>}
           <Link href="/settings/harness" className="text-[11px] text-[#2dd4bf] hover:underline mr-auto">
             אבחון
@@ -333,7 +374,11 @@ export function HarnessWidget() {
   // Upkeep is kept apart, but never hidden when it is urgent.
   const main = list.filter((i) => i.tier !== 'maintenance' || i.severity === 'urgent')
   const maintenance = list.filter((i) => i.tier === 'maintenance' && i.severity !== 'urgent')
-  const visible = expanded ? main : main.slice(0, VISIBLE_COUNT)
+  // A linked card must be on screen even when it sits behind "עוד N" or in the maintenance row.
+  const focusIndex = focusId ? main.findIndex((i) => i.id === focusId) : -1
+  const showAll = expanded || focusIndex >= VISIBLE_COUNT
+  const visible = showAll ? main : main.slice(0, VISIBLE_COUNT)
+  const maintenanceShown = maintenanceOpen || (!!focusId && maintenance.some((i) => i.id === focusId))
   const urgentCount = list.filter((i) => i.severity === 'urgent').length
   const card = (insight: Insight) => (
     <InsightCard
@@ -341,6 +386,7 @@ export function HarnessWidget() {
       insight={insight}
       busy={busyId === insight.id}
       downgraded={downgradedKinds.has(insight.kind)}
+      focused={focusActive && insight.id === focusId}
       onAction={(action) => run(insight.id, action)}
     />
   )
@@ -365,13 +411,14 @@ export function HarnessWidget() {
             type="button"
             onClick={() => setExpanded((v) => !v)}
             className="text-xs text-[#647399] hover:text-[#8593b3] transition-colors py-1 px-2 rounded"
-            aria-expanded={expanded}
+            aria-expanded={showAll}
           >
-            {expanded ? L.collapse : `${L.more} ${main.length - VISIBLE_COUNT}`}
+            {showAll ? L.collapse : `${L.more} ${main.length - VISIBLE_COUNT}`}
           </button>
         )}
       </div>
 
+      {closedNotice}
       {visible.map(card)}
 
       {maintenance.length > 0 && (
@@ -380,19 +427,19 @@ export function HarnessWidget() {
             type="button"
             onClick={() => setMaintenanceOpen((v) => !v)}
             className="w-full card px-3 py-2 flex items-center gap-2 text-[12px] text-[#8593b3] hover:text-[#cdd7ea] transition-colors"
-            aria-expanded={maintenanceOpen}
+            aria-expanded={maintenanceShown}
             data-testid="harness-maintenance-toggle"
           >
             <span className="font-semibold">{L.maintenance}</span>
             <span className="text-[11px] px-1.5 py-0.5 rounded-full" style={{ background: 'rgba(255,255,255,0.06)' }}>
               {maintenance.length}
             </span>
-            {!maintenanceOpen && (
+            {!maintenanceShown && (
               <span className="truncate text-[#5a688c]">{maintenance.map((m) => m.title).join(' · ')}</span>
             )}
-            <span className="mr-auto text-[#5a688c]">{maintenanceOpen ? '▴' : '▾'}</span>
+            <span className="mr-auto text-[#5a688c]">{maintenanceShown ? '▴' : '▾'}</span>
           </button>
-          {maintenanceOpen && <div className="mt-2.5">{maintenance.map(card)}</div>}
+          {maintenanceShown && <div className="mt-2.5">{maintenance.map(card)}</div>}
         </div>
       )}
     </section>

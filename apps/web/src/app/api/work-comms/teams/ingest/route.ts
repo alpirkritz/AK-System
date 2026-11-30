@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
-import { ingestWorkTeams, type WorkTeamsIngestPayload } from '@ak-system/api'
+import { ingestWorkTeams, type WorkTeamsIngestPayload, markSourceFailed, markSourceOk } from '@ak-system/api'
 import { verifyWorkCommsAuth } from '@/lib/work-comms-auth'
 
 /**
@@ -23,9 +23,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
   try {
     const result = await ingestWorkTeams(getDb(), payload)
+    await markSourceOk(getDb(), 'teams')
     return NextResponse.json({ ok: true, ...result })
   } catch (err) {
     console.error('[work-comms/teams/ingest]', err)
+    await markSourceFailed(getDb(), 'teams', err instanceof Error ? err.message : 'sync failed')
     return NextResponse.json({ error: 'Insert failed' }, { status: 500 })
   }
 }

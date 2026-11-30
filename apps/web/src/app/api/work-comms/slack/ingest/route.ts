@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
-import { ingestSlackCache, scanSlackCommitments, type SlackCachePayload } from '@ak-system/api'
+import { ingestSlackCache, scanSlackCommitments, type SlackCachePayload, markSourceFailed, markSourceOk } from '@ak-system/api'
 import { verifyWorkCommsAuth } from '@/lib/work-comms-auth'
 
 /**
@@ -44,9 +44,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           scanRunning = null
         })
     }
+    await markSourceOk(getDb(), 'slack')
     return NextResponse.json({ ok: true, ...result, scan: 'started' })
   } catch (err) {
     console.error('[work-comms/slack/ingest]', err)
+    await markSourceFailed(getDb(), 'slack', err instanceof Error ? err.message : 'sync failed')
     return NextResponse.json({ error: 'Insert failed' }, { status: 500 })
   }
 }

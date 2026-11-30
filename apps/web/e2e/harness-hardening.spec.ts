@@ -153,6 +153,65 @@ test.describe('Harness insight card actions', () => {
   })
 })
 
+// Specs: harness-sources-and-coverage, harness-new-insights.
+test.describe('Harness sources, deep links and shadow verdicts', () => {
+  test('a push link opens the dashboard on its card', async ({ page }) => {
+    const person = seedStaleCommitment('נועה')
+    await runReasoner(page)
+    const row = withDb((db) => db.prepare(`SELECT id FROM harness_insights WHERE person_id = ? AND status = 'open'`).get(person.personId)) as { id: string }
+    await page.goto(`/?insight=${row.id}`)
+    const card = cardFor(page, person.name)
+    await expect(card).toBeVisible({ timeout: 45_000 })
+    await expect(card).toHaveAttribute('data-focused', 'true')
+
+    // A link to a card that was closed since says so instead of showing nothing.
+    withDb((db) => db.prepare(`UPDATE harness_insights SET status = 'acted' WHERE id = ?`).run(row.id))
+    await page.goto(`/?insight=${row.id}`)
+    await expect(page.getByTestId('harness-focus-closed')).toBeVisible({ timeout: 45_000 })
+  })
+
+  test('diagnostics shows a source that stopped syncing', async ({ page }) => {
+    const old = new Date(Date.now() - 10 * 86_400_000).toISOString()
+    const now = new Date().toISOString()
+    const before = withDb((db) => db.prepare(`SELECT harness_source_stamps AS raw FROM user_settings WHERE id = 'default'`).get()) as { raw: string | null } | undefined
+    const stamps = JSON.parse(before?.raw ?? '{}')
+    stamps.whatsapp = { lastOkAt: old, lastAttemptAt: now, lastError: 'bridge disconnected' }
+    stamps.calendar = { lastOkAt: now, lastAttemptAt: now, lastError: null }
+    withDb((db) => db.prepare(`UPDATE user_settings SET harness_source_stamps = ? WHERE id = 'default'`).run(JSON.stringify(stamps)))
+
+    await page.goto('/settings/harness')
+    const table = page.getByTestId('harness-sources')
+    await expect(table.locator('tr[data-source="whatsapp"]')).toHaveAttribute('data-state', 'stale', { timeout: 45_000 })
+    await expect(table.locator('tr[data-source="whatsapp"]')).toContainText('bridge disconnected')
+    await expect(table.locator('tr[data-source="calendar"]')).toHaveAttribute('data-state', 'ok')
+    withDb((db) => db.prepare(`UPDATE user_settings SET harness_source_stamps = ? WHERE id = 'default'`).run(before?.raw ?? null))
+  })
+
+  test('a shadow card can be judged, and the kind shows why it cannot go live yet', async ({ page }) => {
+    const stamp = Date.now()
+    const now = new Date().toISOString()
+    withDb((db) => {
+      db.prepare(`DELETE FROM harness_insights WHERE kind = 'quote_going_stale'`).run()
+      db.prepare(
+        `INSERT INTO harness_insights (id, kind, title, body, severity, score, status, mode, tier, dedupe_key, generated_at, last_fired_at, created_at, updated_at)
+         VALUES (?, 'quote_going_stale', ?, 'לקוח: 1,000 ₪ · פג בעוד 3 ימים', 'info', 0.35, 'open', 'shadow', 'maintenance', ?, ?, ?, ?, ?)`,
+      ).run(`hi_e2e_${stamp}`, `הצעת מחיר ${stamp}`, `quote_e2e_${stamp}`, now, now, now, now)
+    })
+    await page.goto('/settings/harness')
+    const card = page.getByTestId('harness-shadow').locator('div').filter({ hasText: `הצעת מחיר ${stamp}` }).first()
+    await expect(card).toBeVisible({ timeout: 45_000 })
+    const useful = card.getByRole('button', { name: 'מועיל', exact: true })
+    await useful.click()
+    await expect(useful).toHaveAttribute('aria-pressed', 'true')
+    expect(withDb((db) => db.prepare(`SELECT shadow_verdict AS v FROM harness_insights WHERE id = ?`).get(`hi_e2e_${stamp}`))).toEqual({ v: 'useful' })
+
+    const kindRow = page.locator('[data-testid="harness-kinds"] tr[data-kind="quote_going_stale"]')
+    await expect(kindRow.getByTestId('harness-shadow-evidence')).toContainText('נשפטו 1')
+    await expect(kindRow.getByTestId('harness-promotion-blocked')).toContainText('עוד לא ניתן להפעיל')
+    withDb((db) => db.prepare(`DELETE FROM harness_insights WHERE id = ?`).run(`hi_e2e_${stamp}`))
+  })
+})
+
 test.describe('Harness quiet hours', () => {
   test('Settings > Notifications: change, save, and find it there after a reload', async ({ page }) => {
     await page.goto('/settings/notifications')

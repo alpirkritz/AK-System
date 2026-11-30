@@ -1,7 +1,7 @@
 # Harness Phase 3 — know what you can see
 
 > **Slug:** `harness-sources-and-coverage`
-> **Status:** Draft v1 — awaiting owner approval
+> **Status:** v1, approved for implementation by the owner on 2026-11-30 ("develop the two harness items"). Implemented on `feat/harness-phase3`, not deployed. Verdict, replay and the parts left out: `reports/harness-sources-and-insights.md`.
 > **Last Updated:** 2026-11-30
 > **Baseline:** `origin/main` @ `cc99b81` (release 18; `harness-hardening` phases 1 and 2 are in production)
 > **Supersedes:** phase 3 of `docs/specs/harness-hardening.md` (its sections C, H, I and the unbuilt part of J). That text stays as history; where the two differ, this one is current. "What changed since" lists the differences.

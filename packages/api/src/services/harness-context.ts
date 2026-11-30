@@ -8,7 +8,7 @@
  *
  * Node and edge ids are deterministic, so a re-index updates in place.
  */
-import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, lte, notInArray, or, sql } from 'drizzle-orm'
 import {
   commitments,
   financeTransactions,
@@ -117,7 +117,6 @@ const DEFAULT_WINDOW_DAYS = 30
 /** Per-domain row cap. The reasoner reads summaries, not raw history. */
 const SCOPE_LIMIT = 500
 /** A transaction this close to a meeting is treated as plausibly caused by it. */
-const SPEND_PROXIMITY_DAYS = 2
 
 export function nodeId(kind: string, entityId: string): string {
   return `${kind}:${entityId}`
@@ -614,27 +613,6 @@ export async function indexHarnessWorld(db: Db, options: IndexOptions = {}): Pro
       })
     }
 
-    // Proximity, not causation: a same-week meeting and spend get linked so the
-    // reasoner can weigh them together. The edge carries the day gap to judge by.
-    const meetingDays = meetingRows
-      .map((m) => ({ id: m.id, ms: middayMs(m.date) }))
-      .filter((m): m is { id: string; ms: number } => m.ms !== null)
-    for (const t of rows) {
-      const txMs = middayMs(t.transactionDate)
-      if (txMs === null) continue
-      for (const m of meetingDays) {
-        const gapDays = Math.abs(txMs - m.ms) / 86400000
-        if (!(gapDays <= SPEND_PROXIMITY_DAYS)) continue
-        edges.push({
-          fromId: nodeId('meeting', m.id),
-          toId: nodeId('financial_event', t.id),
-          kind: 'TRIGGERED_SPEND',
-          weight: 1 - gapDays / (SPEND_PROXIMITY_DAYS + 1),
-          occurredAt: dayKey(t.transactionDate),
-          attrs: { gapDays },
-        })
-      }
-    }
     byScope.finance = rows.length
   }
 
@@ -822,17 +800,21 @@ export interface WorldStateSummary {
 
 /** Counts per kind plus the freshness stamp — the cheap half of `harness.worldState`. */
 export async function worldStateSummary(db: Db): Promise<WorldStateSummary> {
-  const nodeRows = await db.select({ kind: harnessNodes.kind, updatedAt: harnessNodes.updatedAt }).from(harnessNodes)
-  const edgeRows = await db.select({ kind: harnessEdges.kind }).from(harnessEdges)
+  // Counted in the database: the graph holds thousands of rows and this runs on every dashboard load.
+  const nodeRows = await db
+    .select({ kind: harnessNodes.kind, n: sql<number>`count(*)`, last: sql<string | null>`max(${harnessNodes.updatedAt})` })
+    .from(harnessNodes)
+    .groupBy(harnessNodes.kind)
+  const edgeRows = await db.select({ kind: harnessEdges.kind, n: sql<number>`count(*)` }).from(harnessEdges).groupBy(harnessEdges.kind)
 
   const nodesByKind: Record<string, number> = {}
   let lastIndexedAt: string | null = null
   for (const r of nodeRows) {
-    nodesByKind[r.kind] = (nodesByKind[r.kind] ?? 0) + 1
-    if (!lastIndexedAt || r.updatedAt > lastIndexedAt) lastIndexedAt = r.updatedAt
+    nodesByKind[r.kind] = Number(r.n)
+    if (r.last && (!lastIndexedAt || r.last > lastIndexedAt)) lastIndexedAt = r.last
   }
   const edgesByKind: Record<string, number> = {}
-  for (const r of edgeRows) edgesByKind[r.kind] = (edgesByKind[r.kind] ?? 0) + 1
+  for (const r of edgeRows) edgesByKind[r.kind] = Number(r.n)
 
   return { nodesByKind, edgesByKind, lastIndexedAt }
 }
@@ -961,30 +943,6 @@ async function fetchNodes(db: Db, ids: string[]) {
     .where(inArray(harnessNodes.id, ids))
 }
 
-/** Nodes of one kind inside a time window — the reasoner's main read path. */
-export async function nodesInWindow(
-  db: Db,
-  kind: string,
-  fromIso: string,
-  toIso?: string,
-): Promise<Array<{ id: string; label: string; summary: string | null; attrs: string | null; occurredAt: string | null; entityId: string }>> {
-  const conditions = [eq(harnessNodes.kind, kind), gte(harnessNodes.occurredAt, fromIso)]
-  if (toIso) conditions.push(lte(harnessNodes.occurredAt, toIso))
-  return db
-    .select({
-      id: harnessNodes.id,
-      label: harnessNodes.label,
-      summary: harnessNodes.summary,
-      attrs: harnessNodes.attrs,
-      occurredAt: harnessNodes.occurredAt,
-      entityId: harnessNodes.entityId,
-    })
-    .from(harnessNodes)
-    .where(and(...conditions))
-    .orderBy(desc(harnessNodes.occurredAt))
-}
-
-
 // ─── Topics (spec: harness-project-topic-nodes) ─────────────────────────────
 
 /** A topic needs this many distinct sources (meetings, tasks, groups, memories) to become a node. */
@@ -1066,4 +1024,41 @@ async function collectTopics(
     .where(eq(memoryLinks.entityKind, 'topic'))
   for (const mt of memoryTopics) sources.push({ key: `memory:${mt.memoryId}`, kind: 'memory', id: mt.memoryId, text: mt.token.toUpperCase().length <= 3 ? mt.token.toUpperCase() : mt.token })
   return countTopicSources(sources, projectNames)
+}
+
+// ─── Reconcile (spec: harness-sources-and-coverage, section D) ──────────────
+
+export interface ReconcileResult {
+  nodesDeleted: number
+  edgesDeleted: number
+}
+
+/**
+ * The indexer only ever added. A commitment the owner dismissed, a meeting that was deleted,
+ * a thread that was removed: their nodes stayed and were served to agents as live signals.
+ * This deletes every node whose source row is gone (or, for commitments, closed), then every
+ * edge left pointing at nothing, and the one edge kind nothing reads.
+ */
+export async function reconcileHarnessGraph(db: Db): Promise<ReconcileResult> {
+  const count = async (table: typeof harnessNodes | typeof harnessEdges) =>
+    Number((await db.select({ n: sql<number>`count(*)` }).from(table))[0]?.n ?? 0)
+  const nodesBefore = await count(harnessNodes)
+  const edgesBefore = await count(harnessEdges)
+
+  const gone = (kind: string, liveIds: Parameters<typeof notInArray>[1]) =>
+    db.delete(harnessNodes).where(and(eq(harnessNodes.kind, kind), notInArray(harnessNodes.entityId, liveIds)))
+  await gone('person', db.select({ id: people.id }).from(people))
+  await gone('meeting', db.select({ id: meetings.id }).from(meetings))
+  await gone('commitment', db.select({ id: commitments.id }).from(commitments).where(inArray(commitments.status, ['proposed', 'accepted'])))
+  await gone('task', db.select({ id: tasks.id }).from(tasks))
+  await gone('project', db.select({ id: projects.id }).from(projects))
+  await gone('email_thread', db.select({ id: personEmailThreads.id }).from(personEmailThreads))
+  await gone('voice_recording', db.select({ id: voiceRecordings.id }).from(voiceRecordings))
+  await gone('analysis', db.select({ id: meetingAnalyses.id }).from(meetingAnalyses))
+
+  await db.delete(harnessEdges).where(eq(harnessEdges.kind, 'TRIGGERED_SPEND'))
+  const nodeIds = db.select({ id: harnessNodes.id }).from(harnessNodes)
+  await db.delete(harnessEdges).where(or(notInArray(harnessEdges.fromId, nodeIds), notInArray(harnessEdges.toId, nodeIds)))
+
+  return { nodesDeleted: nodesBefore - (await count(harnessNodes)), edgesDeleted: edgesBefore - (await count(harnessEdges)) }
 }

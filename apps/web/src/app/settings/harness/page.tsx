@@ -1,7 +1,8 @@
 'use client'
 
 import Link from 'next/link'
-import { HARNESS_DIAGNOSTICS_LABELS as L, HARNESS_KIND_LABELS } from '@ak-system/types'
+import { HARNESS_DIAGNOSTICS_LABELS as L, HARNESS_KIND_LABELS, HARNESS_SOURCE_LABELS, HARNESS_SOURCE_STATE_LABELS } from '@ak-system/types'
+import { useState } from 'react'
 import { trpc } from '@/lib/trpc'
 
 type Mode = 'live' | 'shadow' | 'off'
@@ -51,6 +52,10 @@ export default function HarnessDiagnosticsPage() {
   const { data: runs = [] } = trpc.harness.runs.useQuery({ limit: 20 })
   const { data: shadow = [] } = trpc.harness.shadowInsights.useQuery({ days: 14 })
   const { data: mutes = [] } = trpc.harness.mutes.useQuery()
+  const { data: sources = [] } = trpc.harness.sources.useQuery()
+  const { data: visible } = trpc.harness.visibleMedian.useQuery({ days: 14 })
+  // Why the last attempt to switch a kind to live was refused, per kind.
+  const [refused, setRefused] = useState<Record<string, string>>({})
 
   const refresh = () => {
     utils.harness.status.invalidate()
@@ -58,10 +63,23 @@ export default function HarnessDiagnosticsPage() {
     utils.harness.runs.invalidate()
     utils.harness.shadowInsights.invalidate()
     utils.harness.mutes.invalidate()
+    utils.harness.sources.invalidate()
+    utils.harness.visibleMedian.invalidate()
     utils.harness.insights.invalidate()
   }
   const runNow = trpc.harness.runReasoner.useMutation({ onSettled: refresh })
-  const setMode = trpc.harness.setDetectorMode.useMutation({ onSettled: refresh })
+  const setMode = trpc.harness.setDetectorMode.useMutation({
+    onSuccess: (result, input) => {
+      setRefused((current) => {
+        const next = { ...current }
+        if (result.ok) delete next[input.kind]
+        else next[input.kind] = result.message
+        return next
+      })
+    },
+    onSettled: refresh,
+  })
+  const judge = trpc.harness.judgeShadowInsight.useMutation({ onSettled: refresh })
   const removeMute = trpc.harness.removeMute.useMutation({ onSettled: refresh })
 
   const state = status?.state ?? 'never_ran'
@@ -96,11 +114,54 @@ export default function HarnessDiagnosticsPage() {
         </button>
       </div>
 
+      {/* Sources */}
+      <div className="mb-6">
+        <SectionTitle>{L.sources}</SectionTitle>
+        <div className="card p-0 overflow-x-auto">
+          <table className="w-full text-[12px]" data-testid="harness-sources">
+            <thead>
+              <tr className="text-[#5a688c] text-right">
+                {Object.values(L.sourceColumns).map((label) => (
+                  <th key={label} className="font-normal px-3 py-2 whitespace-nowrap">
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {sources.map((s) => (
+                <tr key={s.source} className="border-t border-[#1e2740] align-top" data-source={s.source} data-state={s.state}>
+                  <td className="px-3 py-2 text-[#cdd7ea] whitespace-nowrap">{HARNESS_SOURCE_LABELS[s.source] ?? s.source}</td>
+                  <td
+                    className="px-3 py-2 whitespace-nowrap"
+                    style={{ color: s.state === 'ok' ? '#2dd4bf' : s.state === 'stale' ? '#e8c547' : '#7a89ab' }}
+                  >
+                    {HARNESS_SOURCE_STATE_LABELS[s.state]}
+                  </td>
+                  <td className="px-3 py-2 text-[#8593b3] whitespace-nowrap">{when(s.lastOkAt)}</td>
+                  <td className="px-3 py-2 text-[#8593b3]">
+                    {when(s.lastAttemptAt)}
+                    {s.lastError && <div className="text-[#e8474a]">{s.lastError}</div>}
+                  </td>
+                  <td className="px-3 py-2 text-[#7a89ab]">{s.usedBy.map(kindName).join(' · ') || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* Kinds */}
       <div className="mb-6">
         <SectionTitle>
           {L.kinds} · {L.statsWindow}
         </SectionTitle>
+        {visible && visible.median != null && (
+          <div className="text-[12px] text-[#8593b3] mb-2" data-testid="harness-visible-median">
+            {L.visibleMedian}: <span className="text-[#cdd7ea]">{visible.median}</span>
+            {visible.median > visible.limit && <span className="text-[#e8c547]"> · {L.overLimit} ({visible.limit})</span>}
+          </div>
+        )}
         <div className="card p-0 overflow-x-auto">
           <table className="w-full text-[12px]" data-testid="harness-kinds">
             <thead>
@@ -118,6 +179,32 @@ export default function HarnessDiagnosticsPage() {
                   <td className="px-3 py-2 text-[#cdd7ea]">
                     {kindName(s.kind)}
                     {s.suggestShadow && <div className="text-[11px] text-[#e8c547]">{L.suggestShadow}</div>}
+                    {s.mode === 'shadow' && (s.shadowCards14d > 0 || s.judged > 0) && (
+                      <div className="text-[11px] text-[#7a89ab]" data-testid="harness-shadow-evidence">
+                        {s.shadowCards14d} כרטיסים שקטים · {L.shadowEvidence} {s.judged}
+                        {s.usefulShare != null && ` · ${Math.round(s.usefulShare * 100)}% ${L.useful}`}
+                      </div>
+                    )}
+                    {s.mode === 'shadow' && (s.promotionBlockedBy || refused[s.kind]) && (
+                      <div className="text-[11px] text-[#e8c547]" data-testid="harness-promotion-blocked">
+                        {L.blockedLive}: {refused[s.kind] ?? s.promotionBlockedBy}{' '}
+                        <button
+                          type="button"
+                          className="underline text-[#7a89ab] hover:text-[#cdd7ea]"
+                          disabled={setMode.isPending}
+                          onClick={() => {
+                            if (window.confirm(L.overrideConfirm)) setMode.mutate({ kind: s.kind, mode: 'live', override: true })
+                          }}
+                        >
+                          {L.overrideLive}
+                        </button>
+                      </div>
+                    )}
+                    {s.blockedBy && (
+                      <div className="text-[11px] text-[#e8c547]" dir="ltr">
+                        {L.blockedBy} {s.blockedBy}
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-[#7a89ab] whitespace-nowrap">{L.tier[s.tier]}</td>
                   <td className="px-3 py-2">
@@ -207,6 +294,20 @@ export default function HarnessDiagnosticsPage() {
                 </div>
                 <div className="text-[11px] text-[#7a89ab]">
                   {card.body} · {when(card.lastFiredAt)}
+                </div>
+                <div className="flex items-center gap-2 mt-1" data-testid="harness-shadow-verdict">
+                  {(['useful', 'not_useful'] as const).map((verdict) => (
+                    <button
+                      key={verdict}
+                      type="button"
+                      className={`btn text-[11px] py-0.5 px-2 ${card.verdict === verdict ? 'btn-primary' : 'btn-ghost'}`}
+                      aria-pressed={card.verdict === verdict}
+                      disabled={judge.isPending}
+                      onClick={() => judge.mutate({ id: card.id, verdict: card.verdict === verdict ? null : verdict })}
+                    >
+                      {verdict === 'useful' ? L.useful : L.notUseful}
+                    </button>
+                  ))}
                 </div>
               </div>
             ))}

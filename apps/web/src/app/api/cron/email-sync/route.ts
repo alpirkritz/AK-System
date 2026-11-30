@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
-import { syncEmailThreads } from '@ak-system/api'
+import { markSourceFailed, markSourceOk, syncEmailThreads } from '@ak-system/api'
 import { createNotification } from '@/lib/notification-store'
 import { hasPositiveCount, reindexHarnessScopes } from '@/lib/harness-incremental'
 
@@ -37,10 +37,17 @@ async function run(request: NextRequest): Promise<NextResponse> {
       })
     }
     await reindexHarnessScopes(['email'], hasPositiveCount(result))
+    // An account that failed leaves Gmail unverified: the stamp says which, and the last success ages.
+    if (result.accountErrors.length > 0) {
+      await markSourceFailed(getDb(), 'gmail', result.accountErrors.map((e) => `${e.account}: ${e.error}`).join('; '))
+    } else {
+      await markSourceOk(getDb(), 'gmail')
+    }
     return NextResponse.json({ ok: true, ...result })
   } catch (err) {
     console.error('[cron/email-sync]', err)
     const msg = err instanceof Error ? err.message : 'Email sync failed'
+    await markSourceFailed(getDb(), 'gmail', msg)
     return NextResponse.json({ error: msg }, { status: 500 })
   }
 }

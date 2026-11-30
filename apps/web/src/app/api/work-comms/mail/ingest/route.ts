@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
-import { ingestWorkMail, type EmailHeaderMessage } from '@ak-system/api'
+import { ingestWorkMail, type EmailHeaderMessage, markSourceFailed, markSourceOk } from '@ak-system/api'
 import { verifyWorkCommsAuth } from '@/lib/work-comms-auth'
 
 /**
@@ -21,9 +21,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const messages = Array.isArray(body.messages) ? body.messages : []
   try {
     const result = await ingestWorkMail(getDb(), messages)
+    await markSourceOk(getDb(), 'outlook_mail')
     return NextResponse.json({ ok: true, ...result })
   } catch (err) {
     console.error('[work-comms/mail/ingest]', err)
+    await markSourceFailed(getDb(), 'outlook_mail', err instanceof Error ? err.message : 'sync failed')
     return NextResponse.json({ error: 'Insert failed' }, { status: 500 })
   }
 }

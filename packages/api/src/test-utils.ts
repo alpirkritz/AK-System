@@ -72,6 +72,13 @@ export async function createTestCaller() {
  * Clear all tables so tests don't depend on each other. Call in beforeEach.
  * Workspaces are wiped too; the next `getDb()` re-seeds the four defaults.
  */
+/** Tests start with every harness source freshly synced; a suite about outages overwrites this. */
+function HEALTHY_SOURCES(): string {
+  const now = new Date().toISOString()
+  const stamp = { lastOkAt: now, lastAttemptAt: now, lastError: null }
+  return JSON.stringify(Object.fromEntries(['calendar', 'gmail', 'outlook_mail', 'slack', 'teams', 'whatsapp', 'notion', 'bank'].map((s) => [s, stamp])))
+}
+
 export async function resetDb() {
   const db = getTestDb()
   await db.delete(harnessInsights)
@@ -80,13 +87,15 @@ export async function resetDb() {
   // Tests start as an already-migrated system; the migration suite clears this stamp itself.
   await db
     .insert(userSettings)
-    .values({ id: 'default', harnessLifecycleMigratedAt: 'v2:2026-01-01T00:00:00.000Z', updatedAt: new Date().toISOString() })
+    .values({ id: 'default', harnessLifecycleMigratedAt: 'v2:2026-01-01T00:00:00.000Z', harnessSourceStamps: HEALTHY_SOURCES(), updatedAt: new Date().toISOString() })
     .onConflictDoUpdate({
       target: userSettings.id,
       set: {
         harnessLifecycleMigratedAt: 'v2:2026-01-01T00:00:00.000Z',
         harnessIndexPendingScopes: null,
         harnessDetectorModes: null,
+        harnessSourceStamps: HEALTHY_SOURCES(),
+        harnessDigestSentOn: null,
         harnessQuietStart: '22:00',
         harnessQuietEnd: '07:00',
         harnessPushDailyMax: 3,

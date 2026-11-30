@@ -3,7 +3,7 @@ import { verifySlackSignature, ingestSlackMessage, markSlackMessageEdited, markS
 import { sendBrowserPush } from '@/lib/web-push'
 import { sendMobilePush } from '@/lib/mobile-push'
 import { createNotification } from '@/lib/notification-store'
-import { resolveNotificationChannels } from '@ak-system/api'
+import { markSourceOk, resolveNotificationChannels } from '@ak-system/api'
 import { getDb } from '@ak-system/database'
 
 /**
@@ -46,6 +46,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const event = payload.event as Record<string, unknown> | undefined
+  // A signed event from Slack is proof the Slack source is alive, whatever the event is.
+  await markSourceOk(db, 'slack')
   if (!event) return NextResponse.json({ ok: true })
 
   const eventType = event.type as string

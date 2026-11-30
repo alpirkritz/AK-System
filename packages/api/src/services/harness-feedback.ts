@@ -3,8 +3,9 @@
  * mutes ("never about this person"), detector modes (live / shadow / off), and the
  * per-kind numbers that say whether a detector earns its place.
  */
-import { and, eq, inArray } from 'drizzle-orm'
-import { harnessInsights, harnessMutes, people, projects, userSettings, type getDb } from '@ak-system/database'
+import { and, eq, gte, inArray } from 'drizzle-orm'
+import { harnessInsights, harnessMutes, harnessRuns, people, projects, userSettings, type getDb } from '@ak-system/database'
+import { localDay } from '../lib/local-day'
 import { KIND_REGISTRY, kindConfig, type InsightMode, type InsightTier } from './harness-registry'
 
 type Db = ReturnType<typeof getDb>
@@ -154,6 +155,29 @@ export interface DetectorStat {
   open: number
   /** Enough cards, almost none useful: the owner should consider shadow. Never applied automatically. */
   suggestShadow: boolean
+  /** Shadow evidence (spec: harness-new-insights). Days since the kind's first shadow card. */
+  shadowDays: number
+  shadowCards14d: number
+  /** Shadow cards the owner judged, and the share judged useful. */
+  judged: number
+  usefulShare: number | null
+  /** May this shadow kind be switched to live through the gate? Always true for a kind that is not in shadow. */
+  promotable: boolean
+  promotionBlockedBy: string | null
+}
+
+/** The gate a shadow kind passes before it may go live. */
+export const PROMOTION_MIN_DAYS = 14
+export const PROMOTION_MIN_JUDGED = 5
+export const PROMOTION_MIN_USEFUL = 0.6
+/** Above this many visible cards a day, a new live kind must replace one. */
+export const VISIBLE_LIMIT = 10
+
+export function promotionBlock(evidence: { shadowDays: number; judged: number; usefulShare: number | null }): string | null {
+  if (evidence.shadowDays < PROMOTION_MIN_DAYS) return `במצב שקט ${evidence.shadowDays} ימים מתוך ${PROMOTION_MIN_DAYS}`
+  if (evidence.judged < PROMOTION_MIN_JUDGED) return `נשפטו ${evidence.judged} כרטיסים מתוך ${PROMOTION_MIN_JUDGED}`
+  if ((evidence.usefulShare ?? 0) < PROMOTION_MIN_USEFUL) return `${Math.round((evidence.usefulShare ?? 0) * 100)}% מועילים, נדרשים ${Math.round(PROMOTION_MIN_USEFUL * 100)}%`
+  return null
 }
 
 export async function detectorStats(db: Db, now = new Date()): Promise<DetectorStat[]> {
@@ -166,17 +190,32 @@ export async function detectorStats(db: Db, now = new Date()): Promise<DetectorS
       closedBy: harnessInsights.closedBy,
       resolvedAt: harnessInsights.resolvedAt,
       firstShownAt: harnessInsights.firstShownAt,
+      mode: harnessInsights.mode,
+      createdAt: harnessInsights.createdAt,
+      lastFiredAt: harnessInsights.lastFiredAt,
+      shadowVerdict: harnessInsights.shadowVerdict,
     })
     .from(harnessInsights)
-  const tally = new Map<string, { shown: number; acted: number; dismissed: number; ignored: number; open: number }>()
+  const recent = new Date(now.getTime() - 14 * DAY_MS).toISOString()
+  const blank = () => ({ shown: 0, acted: 0, dismissed: 0, ignored: 0, open: 0, shadowSince: null as string | null, shadowCards14d: 0, judged: 0, useful: 0 })
+  const tally = new Map<string, ReturnType<typeof blank>>()
   const entry = (kind: string) => {
     let e = tally.get(kind)
-    if (!e) tally.set(kind, (e = { shown: 0, acted: 0, dismissed: 0, ignored: 0, open: 0 }))
+    if (!e) tally.set(kind, (e = blank()))
     return e
   }
   for (const kind of Object.keys(KIND_REGISTRY)) entry(kind)
   for (const r of rows) {
     const e = entry(r.kind)
+    if (r.mode === 'shadow' || r.shadowVerdict) {
+      if (!e.shadowSince || r.createdAt < e.shadowSince) e.shadowSince = r.createdAt
+      if ((r.lastFiredAt ?? r.createdAt) >= recent) e.shadowCards14d++
+    }
+    // A verdict stays with the card after it retires or goes live: it is evidence about the kind.
+    if (r.shadowVerdict) {
+      e.judged++
+      if (r.shadowVerdict === 'useful') e.useful++
+    }
     if (r.status === 'open') e.open++
     if (r.firstShownAt && r.firstShownAt >= since) e.shown++
     if (!r.resolvedAt || r.resolvedAt < since) continue
@@ -193,12 +232,28 @@ export async function detectorStats(db: Db, now = new Date()): Promise<DetectorS
       const total = e.acted + e.dismissed + e.ignored
       const usefulRate = total > 0 ? e.acted / total : null
       const mode = effectiveMode(overrides, kind)
+      const shadowDays = e.shadowSince ? Math.floor((now.getTime() - new Date(e.shadowSince).getTime()) / DAY_MS) : 0
+      const usefulShare = e.judged > 0 ? e.useful / e.judged : null
+      // The gate is for kinds that start in shadow because they are unproven. A kind that is live by
+      // default and was moved to shadow by the owner can be switched back freely.
+      const unproven = mode === 'shadow' && kindConfig(kind).mode === 'shadow'
+      const promotionBlockedBy = unproven ? promotionBlock({ shadowDays, judged: e.judged, usefulShare }) : null
       return {
         kind,
         tier: kindConfig(kind).tier,
         mode,
         defaultMode: kindConfig(kind).mode,
-        ...e,
+        shown: e.shown,
+        acted: e.acted,
+        dismissed: e.dismissed,
+        ignored: e.ignored,
+        open: e.open,
+        shadowDays,
+        shadowCards14d: e.shadowCards14d,
+        judged: e.judged,
+        usefulShare,
+        promotable: promotionBlockedBy === null,
+        promotionBlockedBy,
         usefulRate,
         suggestShadow: mode === 'live' && e.shown >= SUGGEST_SHADOW_MIN_SHOWN && usefulRate != null && usefulRate < SUGGEST_SHADOW_RATE,
       }
@@ -235,4 +290,72 @@ export async function muteInsightEntity(db: Db, insightId: string, now = new Dat
   if (!target) return null
   await addMute(db, row.kind, target.entityNodeId, now)
   return target
+}
+
+// ─── Shadow verdicts and the promotion gate (spec: harness-new-insights) ───
+
+export type ShadowVerdict = 'useful' | 'not_useful'
+
+/** The owner's judgement of one shadow card. Null clears it. Only shadow cards can be judged. */
+export async function judgeShadowInsight(db: Db, id: string, verdict: ShadowVerdict | null, now = new Date()): Promise<'ok' | 'not_found' | 'not_shadow'> {
+  const [row] = await db.select({ mode: harnessInsights.mode }).from(harnessInsights).where(eq(harnessInsights.id, id))
+  if (!row) return 'not_found'
+  if (row.mode !== 'shadow') return 'not_shadow'
+  await db
+    .update(harnessInsights)
+    .set({ shadowVerdict: verdict, shadowVerdictAt: verdict ? now.toISOString() : null })
+    .where(eq(harnessInsights.id, id))
+  return 'ok'
+}
+
+/**
+ * Median of visible dashboard cards per local day: for each day, what the last reasoner run of
+ * that day left on the dashboard. Null with no runs in the window.
+ */
+export async function visibleMedian(db: Db, days = 14, now = new Date()): Promise<number | null> {
+  const since = new Date(now.getTime() - days * DAY_MS).toISOString()
+  const runs = await db
+    .select({ startedAt: harnessRuns.startedAt, visible: harnessRuns.visible, status: harnessRuns.status })
+    .from(harnessRuns)
+    .where(and(eq(harnessRuns.lock, 'reason'), gte(harnessRuns.startedAt, since)))
+  const lastOfDay = new Map<string, { at: string; visible: number }>()
+  for (const run of runs) {
+    if (run.status !== 'ok' && run.status !== 'partial') continue
+    const day = localDay(run.startedAt)
+    const cur = lastOfDay.get(day)
+    if (!cur || run.startedAt > cur.at) lastOfDay.set(day, { at: run.startedAt, visible: run.visible })
+  }
+  const values = [...lastOfDay.values()].map((v) => v.visible).sort((a, b) => a - b)
+  if (values.length === 0) return null
+  const mid = Math.floor(values.length / 2)
+  return values.length % 2 === 1 ? values[mid] : (values[mid - 1] + values[mid]) / 2
+}
+
+export type ModeChange =
+  | { ok: true }
+  | { ok: false; reason: 'gate'; message: string }
+  | { ok: false; reason: 'over_limit'; message: string; median: number }
+
+/**
+ * Switch a kind's mode through the rules: a shadow kind goes live only with enough evidence, and
+ * while the dashboard is over its limit a new live kind comes with one that leaves. `override`
+ * is the owner saying "do it anyway"; `demoteKind` is the kind that moves to shadow in exchange.
+ */
+export async function changeDetectorMode(
+  db: Db,
+  input: { kind: string; mode: DetectorMode; override?: boolean; demoteKind?: string },
+  now = new Date(),
+): Promise<ModeChange> {
+  const stat = (await detectorStats(db, now)).find((s) => s.kind === input.kind)
+  const goingLive = input.mode === 'live' && stat?.mode !== 'live'
+  if (goingLive && !input.override) {
+    if (stat?.mode === 'shadow' && stat.promotionBlockedBy) return { ok: false, reason: 'gate', message: stat.promotionBlockedBy }
+    const median = await visibleMedian(db, 14, now)
+    if (median != null && median > VISIBLE_LIMIT && !input.demoteKind) {
+      return { ok: false, reason: 'over_limit', message: `חציון של ${median} כרטיסים ביום, מעל ${VISIBLE_LIMIT}`, median }
+    }
+  }
+  if (goingLive && input.demoteKind && input.demoteKind !== input.kind) await setDetectorMode(db, input.demoteKind, 'shadow', now)
+  await setDetectorMode(db, input.kind, input.mode, now)
+  return { ok: true }
 }

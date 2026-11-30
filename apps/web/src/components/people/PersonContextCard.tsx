@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { format } from 'date-fns'
 import { MessageCircle, Users, CheckSquare, FileText, Link2, X, Pin, Handshake, Mail, Mic, ExternalLink, Play } from 'lucide-react'
-import { CONTACT_CHANNEL_LABELS } from '@ak-system/types'
+import { BLIND_CHANNEL_LABEL, CONTACT_CHANNEL_LABELS, NO_COVERED_CHANNEL_LABEL } from '@ak-system/types'
 import { trpc } from '@/lib/trpc'
 import { WarmthBadge } from '@/components/relationship/WarmthBadge'
 import { CommitmentSourceBadge } from '@/components/commitments/CommitmentSourceBadge'
@@ -338,6 +338,30 @@ export function PersonContextCard({ personId }: { personId: string }) {
               </>
             )}
             {ctx.meetingCount} פגישות · {ctx.sharedProjects.length} פרויקטים משותפים
+          </div>
+          {/* Which channels the harness can see for this person: "quiet" is only said about those. */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="person-coverage">
+            {ctx.coverage.length === 0 && ctx.blindChannels.length === 0 ? (
+              <span className="text-[#7a89ab]">{NO_COVERED_CHANNEL_LABEL}</span>
+            ) : (
+              <>
+                {ctx.coverage.map((channel) => (
+                  <span key={channel} className="px-1.5 py-0.5 rounded-md text-[#2dd4bf]" style={{ background: 'rgba(45,212,191,0.1)' }}>
+                    {CONTACT_CHANNEL_LABELS[channel]}
+                  </span>
+                ))}
+                {ctx.blindChannels.map((channel) => (
+                  <span
+                    key={channel}
+                    className="px-1.5 py-0.5 rounded-md text-[#5a688c]"
+                    style={{ background: 'rgba(255,255,255,0.04)' }}
+                    title={BLIND_CHANNEL_LABEL}
+                  >
+                    {CONTACT_CHANNEL_LABELS[channel]} · {BLIND_CHANNEL_LABEL}
+                  </span>
+                ))}
+              </>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button

@@ -20,6 +20,7 @@ import {
   personEmailThreads,
   projects,
   salesDocumentPayments,
+  personExternalIds,
   salesDocuments,
   slackChannels,
   slackMembers,
@@ -52,6 +53,7 @@ import {
   markLifecycleMigrated,
   parseIdList,
   planLifecycle,
+  pruneClosedMaterial,
   seedLifecycleFields,
   type KindRunStatus,
   type LifecycleDraft,
@@ -59,8 +61,11 @@ import {
 import { DETECTOR_REVIEW_KIND, kindConfig, type InsightTier } from './harness-registry'
 import {
   detectCalendarOverload,
+  detectChasedOnTwoChannels,
   detectMeetingNoFollowthrough,
   detectProjectGoneQuiet,
+  detectPromiseTaskStalled,
+  detectQuoteGoingStale,
   detectSilentBeforeMeeting,
   detectSpendSpike,
   detectStaleCommitments,
@@ -70,6 +75,7 @@ import {
 } from './harness-detectors'
 import { detectorStats, effectiveMode, isMuted, loadMuteSet, readDetectorModeOverrides, type DetectorMode } from './harness-feedback'
 import { reconcileCommitmentsWithTasks } from './commitment-complete'
+import { HARNESS_SOURCES, checkSources, readSourceStates, type SourceStates } from './harness-sources'
 import { beginRun, finishRun, pruneRuns, type DetectorRunRecord, type DetectorStatus, type HarnessRunTrigger } from './harness-runs'
 
 type Db = ReturnType<typeof getDb>
@@ -177,6 +183,14 @@ interface DetectorContext {
   mutes: Set<string>
   /** Meetings whose action items nobody picked up, and the proposed commitments that belong to them. */
   followthrough: Followthrough
+  /** Which inputs of the harness are alive right now. */
+  sources: SourceStates
+  /** Relationship attention for every confirmed person, loaded once per run and shared. */
+  attention: () => Promise<Awaited<ReturnType<typeof loadAttention>>>
+  /** Conversations waiting for the owner's answer, shared by the backlog card and the two-channel card. */
+  waiting: () => Promise<WaitingConversations>
+  /** The owner's mode for a kind (live / shadow / off). */
+  modeOf: (kind: string) => DetectorMode
 }
 
 /** What a detector may hand back beside its drafts. */
@@ -228,7 +242,7 @@ async function detectCoolingWithOpenLoop(ctx: DetectorContext): Promise<HarnessI
     .from(people)
     .where(and(inArray(people.id, personIds), eq(people.status, 'confirmed')))
 
-  const attention = await loadAttention(db, { personIds: peopleRows.map((p) => p.id), now: ctx.now })
+  const attention = await ctx.attention()
   const out: HarnessInsightDraft[] = []
   for (const p of peopleRows) {
     const a = attention.get(p.id)
@@ -426,11 +440,21 @@ async function detectUnpaidInvoice(ctx: DetectorContext): Promise<HarnessInsight
   }]
 }
 
-interface WaitingConversation {
+export interface WaitingConversation {
   id: string
   label: string
   /** Epoch ms of their last message. */
   at: number
+  channel: 'email' | 'whatsapp' | 'slack'
+  /** Null for a Slack DM with someone who is not linked to a contact. */
+  personId: string | null
+  /** Mail subject; empty for chats, whose text never leaves its table. */
+  subject: string
+}
+
+export interface WaitingConversations {
+  waiting: WaitingConversation[]
+  notes: string[]
 }
 
 /**
@@ -439,8 +463,9 @@ interface WaitingConversation {
  * Counted per conversation, never per stored row: an email thread is one item however many
  * people are on it, and a Slack channel with traffic is not a question addressed to the owner.
  */
-async function detectReplyBacklog(ctx: DetectorContext): Promise<DetectorOutput> {
-  const { db, now, today } = ctx
+/** Every conversation where the other side spoke last and is still waiting. Loaded once per run. */
+async function loadWaitingConversations(ctx: Omit<DetectorContext, 'waiting'>): Promise<WaitingConversations> {
+  const { db, now } = ctx
   const nowMs = now.getTime()
   const waiting: WaitingConversation[] = []
   const notes: string[] = []
@@ -466,6 +491,9 @@ async function detectReplyBacklog(ctx: DetectorContext): Promise<DetectorOutput>
       id: `email:${thread.gmailThreadId}`,
       label: `${emailNames.get(thread.personId) ?? senderEmail(thread.from) ?? 'מייל'} · ${thread.subject.slice(0, 40)}`,
       at: new Date(thread.date).getTime(),
+      channel: 'email',
+      personId: thread.personId,
+      subject: thread.subject,
     })
   }
 
@@ -487,7 +515,7 @@ async function detectReplyBacklog(ctx: DetectorContext): Promise<DetectorOutput>
   for (const [personId, message] of waitingDm) {
     const name = dmNames.get(personId)
     if (!name) continue
-    waiting.push({ id: `whatsapp:${personId}`, label: `${name} · וואטסאפ`, at: message.ts })
+    waiting.push({ id: `whatsapp:${personId}`, label: `${name} · וואטסאפ`, at: message.ts, channel: 'whatsapp', personId, subject: '' })
   }
 
   // Slack: direct messages only, and only when the bridge knows which member is the owner.
@@ -495,9 +523,14 @@ async function detectReplyBacklog(ctx: DetectorContext): Promise<DetectorOutput>
     (await db.select({ userId: slackMembers.userId }).from(slackMembers).where(eq(slackMembers.isSelf, true))).map((m) => m.userId),
   )
   const dmChannels = await db
-    .select({ channelId: slackChannels.channelId, name: slackChannels.name, memberNames: slackChannels.memberNames })
+    .select({ channelId: slackChannels.channelId, name: slackChannels.name, memberNames: slackChannels.memberNames, memberIds: slackChannels.memberIds })
     .from(slackChannels)
     .where(eq(slackChannels.kind, 'dm'))
+  const personBySlackUser = new Map(
+    (await db.select({ personId: personExternalIds.personId, externalId: personExternalIds.externalId }).from(personExternalIds).where(eq(personExternalIds.provider, 'slack'))).map(
+      (r) => [r.externalId, r.personId] as const,
+    ),
+  )
   if (dmChannels.length > 0 && selfMembers.size === 0) {
     notes.push('slack: not_configured (no member is marked as the owner)')
   } else if (dmChannels.length > 0) {
@@ -518,14 +551,30 @@ async function detectReplyBacklog(ctx: DetectorContext): Promise<DetectorOutput>
       const last = latestSlack.get(channel.channelId)
       if (!last || selfMembers.has(last.userId) || last.ts > chatUntil) continue
       const members = parseIdList(channel.memberNames) ?? []
-      waiting.push({ id: `slack:${channel.channelId}`, label: `${members[0] ?? channel.name} · Slack`, at: last.ts })
+      const personId = (parseIdList(channel.memberIds) ?? []).map((id) => personBySlackUser.get(id)).find((id): id is string => !!id) ?? null
+      waiting.push({ id: `slack:${channel.channelId}`, label: `${members[0] ?? channel.name} · Slack`, at: last.ts, channel: 'slack', personId, subject: '' })
     }
   }
 
-  const truncated = ctx.replyNeed.truncated
+  return { waiting: waiting.sort((a, b) => a.at - b.at), notes }
+}
+
+async function detectReplyBacklog(ctx: DetectorContext): Promise<DetectorOutput> {
+  const { today } = ctx
+  const loaded = await ctx.waiting()
+  const waiting = loaded.waiting
+  const notes = [...loaded.notes]
+  // What is counted is true whatever the freshness. But a stale channel may be hiding more, so the
+  // count is a lower bound and a shorter list must not read as the backlog shrinking.
+  const unchecked = [
+    ...(ctx.sources.gmail === 'stale' && ctx.sources.outlook_mail !== 'ok' ? ['מייל'] : []),
+    ...(ctx.sources.whatsapp === 'stale' ? ['וואטסאפ'] : []),
+    ...(ctx.sources.slack === 'stale' ? ['Slack'] : []),
+  ]
+  if (unchecked.length > 0) notes.push(`stale: ${unchecked.join(', ')}`)
+  const truncated = ctx.replyNeed.truncated || unchecked.length > 0
   const note = notes.length > 0 ? notes.join('; ') : undefined
   if (waiting.length < REPLY_BACKLOG_MIN) return { drafts: [], truncated, note }
-  waiting.sort((a, b) => a.at - b.at)
   const total = waiting.length
   const oldestDays = daysBetween(localDay(waiting[0].at), today)
   return {
@@ -534,7 +583,7 @@ async function detectReplyBacklog(ctx: DetectorContext): Promise<DetectorOutput>
     drafts: [{
       kind: 'reply_backlog',
       title: `${truncated ? 'לפחות ' : ''}${total} שיחות מחכות לתשובה`,
-      body: waiting.slice(0, REPLY_BACKLOG_LISTED).map((w) => w.label).join(' · '),
+      body: `${waiting.slice(0, REPLY_BACKLOG_LISTED).map((w) => w.label).join(' · ')}${unchecked.length > 0 ? ` · לא נבדק: ${unchecked.join(', ')}` : ''}`,
       severity: 'attention',
       score: Math.min(1, 0.4 + total * 0.05 + (oldestDays > 7 ? 0.1 : 0)),
       personId: null,
@@ -708,6 +757,9 @@ const STRUCTURAL_DETECTORS: DetectorSpec[] = [
   { name: 'project_world_conflict', kinds: ['project_world_conflict'], run: detectProjectWorldConflict },
   { name: 'notion_world_disagreement', kinds: ['notion_world_disagreement'], run: detectNotionWorldDisagreement },
   { name: 'detector_review', kinds: [DETECTOR_REVIEW_KIND], run: detectDetectorReview },
+  { name: 'promise_task_stalled', kinds: ['promise_task_stalled'], needs: ['self'], run: detectPromiseTaskStalled },
+  { name: 'quote_going_stale', kinds: ['quote_going_stale'], run: detectQuoteGoingStale },
+  { name: 'chased_on_two_channels', kinds: ['chased_on_two_channels'], needs: ['self', 'replyNeed'], run: async (ctx) => detectChasedOnTwoChannels(ctx, await ctx.waiting()) },
 ]
 
 const BEHAVIORAL_DETECTOR_KINDS = BEHAVIORAL_INSIGHT_KINDS.filter((k) => k !== NARRATIVE_KIND)
@@ -867,7 +919,25 @@ export async function runDetectorsDetailed(
     console.warn('[harness-reasoner] mute lookup failed:', err)
     failedDependencies.set('self', errorText(err))
   }
-  const ctx: DetectorContext = { db, today, horizon: addDays(today, LOOKAHEAD_DAYS), now, replyNeed, selfIds, mutes, followthrough }
+  // If the stamps themselves cannot be read, the detectors run as before: an unreadable ledger of
+  // sources must not blind the whole harness. Nothing is then claimed about freshness.
+  let sources: SourceStates
+  try {
+    sources = await readSourceStates(db, now)
+  } catch (err) {
+    console.warn('[harness-reasoner] source stamps unreadable:', err)
+    sources = Object.fromEntries(HARNESS_SOURCES.map((s) => [s, 'ok'])) as SourceStates
+  }
+  const overrides = await readDetectorModeOverrides(db).catch(() => ({}))
+  let attentionOnce: ReturnType<DetectorContext['attention']> | null = null
+  let waitingOnce: Promise<WaitingConversations> | null = null
+  const base = { db, today, horizon: addDays(today, LOOKAHEAD_DAYS), now, replyNeed, selfIds, mutes, followthrough, sources }
+  const ctx: DetectorContext = {
+    ...base,
+    attention: () => (attentionOnce ??= loadAttention(db, { now, sourceStates: sources })),
+    waiting: () => (waitingOnce ??= loadWaitingConversations({ ...base, attention: ctx.attention, modeOf: ctx.modeOf })),
+    modeOf: (kind) => effectiveMode(overrides, kind),
+  }
 
   const specs: DetectorSpec[] = [
     ...STRUCTURAL_DETECTORS,
@@ -878,6 +948,12 @@ export async function runDetectorsDetailed(
   const results = await Promise.all(
     specs.map(async (spec): Promise<{ record: DetectorRunRecord; drafts: HarnessInsightDraft[] }> => {
       const started = Date.now()
+      // A detector is as fresh as its stalest required source.
+      const needs = kindConfig(spec.kinds[0])
+      const verdict = checkSources(needs, sources)
+      if (!verdict.run) {
+        return { record: { name: spec.name, status: verdict.status, ms: 0, raw: 0, error: verdict.reason }, drafts: [] }
+      }
       const missing = (spec.needs ?? []).find((need) => failedDependencies.has(need))
       if (missing) {
         return {
@@ -1195,12 +1271,13 @@ export async function reasonAndPersist(db: Db, now = new Date(), options: Reason
     })
     if (migrating) await markLifecycleMigrated(db, now)
 
-    const hiddenByCuts = await countHiddenByCuts(db, now)
+    const { visible, hiddenByCuts } = await countVisible(db, now)
     const partial = records.some((r) => r.status === 'error' || r.status === 'skipped_dependency')
     const status = partial ? 'partial' : 'ok'
-    await finishRun(db, runId, { status, detectors: records, counts: { ...counts, hiddenByCuts }, model: phrased.model, now: finishedAt() })
+    await finishRun(db, runId, { status, detectors: records, counts: { ...counts, hiddenByCuts, visible }, model: phrased.model, now: finishedAt() })
     await writeHarnessStamp(db, 'harnessReasonedAt', now.toISOString())
     if (!options.phraseChangedOnly) await pruneRuns(db, now).catch((err) => console.warn('[harness-reasoner] run prune failed', err))
+    if (!options.phraseChangedOnly) await pruneClosedMaterial(db).catch((err) => console.warn('[harness-reasoner] closed-material prune failed', err))
     return { insights: detected.drafts, ...counts, model: phrased.model, runId, status, detectors: records }
   } catch (err) {
     await finishRun(db, runId, { status: 'failed', detectors: records, error: errorText(err), now: finishedAt() }).catch(() => undefined)
@@ -1345,9 +1422,11 @@ async function loadOpenLive(db: Db, now: Date, personId?: string) {
   return rows.filter((r) => !r.expiresAt || r.expiresAt > nowIso)
 }
 
-async function countHiddenByCuts(db: Db, now: Date): Promise<number> {
+/** How many open live cards the dashboard shows after the cuts, and how many the cuts hide. */
+async function countVisible(db: Db, now: Date): Promise<{ visible: number; hiddenByCuts: number }> {
   const rows = await loadOpenLive(db, now)
-  return rows.length - applyReadCuts(rows.map((r) => ({ ...r, firstSeenAt: r.firstSeenAt ?? null }))).length
+  const visible = applyReadCuts(rows.map((r) => ({ ...r, firstSeenAt: r.firstSeenAt ?? null }))).length
+  return { visible, hiddenByCuts: rows.length - visible }
 }
 
 /**
@@ -1356,10 +1435,18 @@ async function countHiddenByCuts(db: Db, now: Date): Promise<number> {
  */
 export async function listOpenInsights(
   db: Db,
-  options: { limit?: number; severity?: InsightSeverity; now?: Date; personId?: string; tier?: InsightTier } = {},
+  options: {
+    limit?: number
+    severity?: InsightSeverity
+    now?: Date
+    personId?: string
+    tier?: InsightTier
+    /** False = every open live card, without one-per-person and the ceilings (what may be pushed). */
+    cuts?: boolean
+  } = {},
 ): Promise<StoredInsight[]> {
   const rows = (await loadOpenLive(db, options.now ?? new Date(), options.personId)).map((r) => ({ ...r, firstSeenAt: r.firstSeenAt ?? null }))
-  const visible = options.personId ? [...rows].sort(byRank) : applyReadCuts(rows)
+  const visible = options.personId || options.cuts === false ? [...rows].sort(byRank) : applyReadCuts(rows)
   const minRank = options.severity ? SEVERITY_RANK[options.severity] ?? 0 : 0
 
   return visible
@@ -1476,6 +1563,8 @@ export interface ShadowInsight {
   severity: string
   status: string
   lastFiredAt: string | null
+  /** The owner's judgement of this shadow card, if any. */
+  verdict: 'useful' | 'not_useful' | null
 }
 
 /** What the shadow detectors would have shown, for the owner to judge before switching one on. */
@@ -1486,5 +1575,5 @@ export async function listShadowInsights(db: Db, days = 14, now = new Date()): P
     .filter((r) => (r.lastFiredAt ?? r.generatedAt) >= since)
     .sort((a, b) => (b.lastFiredAt ?? b.generatedAt).localeCompare(a.lastFiredAt ?? a.generatedAt))
     .slice(0, 100)
-    .map((r) => ({ id: r.id, kind: r.kind, title: r.title, body: r.body, severity: r.severity, status: r.status, lastFiredAt: r.lastFiredAt ?? r.generatedAt }))
+    .map((r) => ({ id: r.id, kind: r.kind, title: r.title, body: r.body, severity: r.severity, status: r.status, lastFiredAt: r.lastFiredAt ?? r.generatedAt, verdict: (r.shadowVerdict as 'useful' | 'not_useful' | null) ?? null }))
 }

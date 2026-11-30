@@ -1158,6 +1158,12 @@ export const userSettings = pgTable('user_settings', {
   harnessIndexPendingScopes: text('harness_index_pending_scopes'),
   /** JSON Record<kind, 'live' | 'shadow' | 'off'> — owner overrides of the registry defaults */
   harnessDetectorModes: text('harness_detector_modes'),
+  /** JSON Record<source, { lastOkAt, lastAttemptAt, lastError }> — is each input of the harness alive? */
+  harnessSourceStamps: text('harness_source_stamps'),
+  /** JSON Record<scope, ISO> — last index of each harness scope */
+  harnessScopeStamps: text('harness_scope_stamps'),
+  /** Local date (YYYY-MM-DD) of the last daily attention digest */
+  harnessDigestSentOn: text('harness_digest_sent_on'),
   /** One-shot guard for the harness-hardening lifecycle migration */
   harnessLifecycleMigratedAt: text('harness_lifecycle_migrated_at'),
   /** Local HH:MM. No harness push between start and end. */
@@ -1798,10 +1804,17 @@ export const personTraitEvidence = pgTable('person_trait_evidence', {
 }))
 
 /** Harness world model — one row per entity the cross-domain reasoner can reach. */
+/** Exactly the kinds the indexer writes; a test fails when the two drift apart. */
 export const HARNESS_NODE_KINDS = [
   'person',
   'meeting',
   'commitment',
+  'task',
+  'project',
+  'topic',
+  'group',
+  'memory',
+  'analysis',
   'financial_event',
   'whatsapp_signal',
   'slack_signal',
@@ -1814,8 +1827,11 @@ export const HARNESS_EDGE_KINDS = [
   'ATTENDED',
   'HAS_COMMITMENT',
   'MENTIONED_IN',
-  'TRIGGERED_SPEND',
   'RELATED_TO',
+  'ABOUT',
+  'ANALYZES',
+  'BELONGS_TO',
+  'MEMBER_OF',
 ] as const
 export type HarnessEdgeKind = (typeof HARNESS_EDGE_KINDS)[number]
 
@@ -1902,6 +1918,9 @@ export const harnessInsights = pgTable('harness_insights', {
   resolvedAt: text('resolved_at'),
   snoozedUntil: text('snoozed_until'),
   pushAttempts: integer('push_attempts').notNull().default(0),
+  /** The owner's judgement of a shadow card: useful | not_useful. Decides whether the kind may go live. */
+  shadowVerdict: text('shadow_verdict'),
+  shadowVerdictAt: text('shadow_verdict_at'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({
@@ -1933,6 +1952,8 @@ export const harnessRuns = pgTable('harness_runs', {
   woken: integer('woken').notNull().default(0),
   pushed: integer('pushed').notNull().default(0),
   hiddenByCuts: integer('hidden_by_cuts').notNull().default(0),
+  /** Cards visible on the dashboard after the read-time cuts, at the end of the run */
+  visible: integer('visible').notNull().default(0),
   model: text('model'),
   error: text('error'),
 }, (table) => ({

@@ -30,6 +30,7 @@ export const HARNESS_CARD_LABELS = {
   cancel: 'ביטול',
   closeCommitment: 'סגור גם את ההתחייבות',
   closeCommitments: 'סגור גם את ההתחייבויות',
+  closeTasks: 'סגור גם את המשימות',
   neverAbout: 'אל תציג שוב על',
   returned: 'חזר',
   stillOpen: 'עדיין פתוח',
@@ -39,6 +40,8 @@ export const HARNESS_CARD_LABELS = {
   basedOn: 'מבוסס על:',
   collapse: 'צמצם',
   more: 'עוד',
+  alreadyClosed: 'התובנה הזו כבר נסגרה.',
+  staleSources: 'מקורות לא מעודכנים',
   weakened: 'הוחלש',
   weakenedHint: 'סוג תובנה שנדחה ברוב הפעמים — הוחלש אוטומטית',
 } as const
@@ -73,6 +76,27 @@ export const HARNESS_KIND_LABELS: Record<string, string> = {
   unclosed_goal_setting: 'יעדים שלא נסגרו',
   relationship_coaching: 'סיכום שבועי',
   harness_detector_review: 'סוג תובנה לא מועיל',
+  promise_task_stalled: 'הבטחה שהפכה למשימה ולא התחילה',
+  chased_on_two_channels: 'מחכה לך בשני ערוצים',
+  quote_going_stale: 'הצעת מחיר עומדת לפוג',
+}
+
+/** The harness's inputs, as shown in diagnostics and in "not checked" notes. */
+export const HARNESS_SOURCE_LABELS: Record<string, string> = {
+  calendar: 'יומן',
+  gmail: 'Gmail',
+  outlook_mail: 'Outlook',
+  slack: 'Slack',
+  teams: 'Teams',
+  whatsapp: 'וואטסאפ',
+  notion: 'Notion',
+  bank: 'בנק',
+}
+
+export const HARNESS_SOURCE_STATE_LABELS: Record<'ok' | 'stale' | 'never', string> = {
+  ok: 'תקין',
+  stale: 'לא מעודכן',
+  never: 'לא חובר',
 }
 
 export const HARNESS_DIAGNOSTICS_LABELS = {
@@ -86,6 +110,14 @@ export const HARNESS_DIAGNOSTICS_LABELS = {
   tier: { insight: 'תובנה', maintenance: 'תחזוקה' },
   mode: { live: 'מוצג', shadow: 'שקט', off: 'כבוי' },
   suggestShadow: 'מומלץ להעביר למצב שקט',
+  useful: 'מועיל',
+  notUseful: 'לא מועיל',
+  shadowEvidence: 'נשפטו',
+  blockedLive: 'עוד לא ניתן להפעיל',
+  overrideLive: 'הפעל בכל זאת',
+  overrideConfirm: 'להפעיל את סוג התובנה הזה למרות שלא עבר את הסף?',
+  visibleMedian: 'חציון כרטיסים גלויים ביום (14 יום)',
+  overLimit: 'מעל הסף',
   statsWindow: 'ב-30 הימים האחרונים',
   runs: 'ריצות אחרונות',
   runColumns: { when: 'מתי', trigger: 'מקור', kind: 'סוג', status: 'סטטוס', duration: 'משך', changes: 'שינויים', problems: 'בעיות' },
@@ -93,6 +125,9 @@ export const HARNESS_DIAGNOSTICS_LABELS = {
   lock: { index: 'אינדקס', reason: 'גלאים' },
   shadow: 'מה הגלאים השקטים היו מציגים (14 יום)',
   shadowEmpty: 'אין כרטיסים שקטים בתקופה הזו.',
+  sources: 'מקורות',
+  sourceColumns: { source: 'מקור', state: 'מצב', lastOk: 'הצלחה אחרונה', lastAttempt: 'ניסיון אחרון', usedBy: 'משמש את' },
+  blockedBy: 'מחכה ל',
   mutes: 'השתקות',
   mutesEmpty: 'אין השתקות.',
   removeMute: 'בטל השתקה',

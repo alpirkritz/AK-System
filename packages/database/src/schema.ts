@@ -941,6 +941,12 @@ export const userSettings = sqliteTable('user_settings', {
   harnessIndexPendingScopes: text('harness_index_pending_scopes'),
   /** JSON Record<kind, 'live' | 'shadow' | 'off'> — owner overrides of the registry defaults */
   harnessDetectorModes: text('harness_detector_modes'),
+  /** JSON Record<source, { lastOkAt, lastAttemptAt, lastError }> — is each input of the harness alive? */
+  harnessSourceStamps: text('harness_source_stamps'),
+  /** JSON Record<scope, ISO> — last index of each harness scope */
+  harnessScopeStamps: text('harness_scope_stamps'),
+  /** Local date (YYYY-MM-DD) of the last daily attention digest */
+  harnessDigestSentOn: text('harness_digest_sent_on'),
   /** One-shot guard for the harness-hardening lifecycle migration */
   harnessLifecycleMigratedAt: text('harness_lifecycle_migrated_at'),
   /** Local HH:MM. No harness push between start and end. */
@@ -2043,6 +2049,9 @@ export const harnessInsights = sqliteTable('harness_insights', {
   resolvedAt: text('resolved_at'),
   snoozedUntil: text('snoozed_until'),
   pushAttempts: integer('push_attempts').notNull().default(0),
+  /** The owner's judgement of a shadow card: useful | not_useful. Decides whether the kind may go live. */
+  shadowVerdict: text('shadow_verdict'),
+  shadowVerdictAt: text('shadow_verdict_at'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({
@@ -2074,6 +2083,8 @@ export const harnessRuns = sqliteTable('harness_runs', {
   woken: integer('woken').notNull().default(0),
   pushed: integer('pushed').notNull().default(0),
   hiddenByCuts: integer('hidden_by_cuts').notNull().default(0),
+  /** Cards visible on the dashboard after the read-time cuts, at the end of the run */
+  visible: integer('visible').notNull().default(0),
   model: text('model'),
   error: text('error'),
 }, (table) => ({

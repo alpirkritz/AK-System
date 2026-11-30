@@ -1,4 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server'
+import { getDb } from '@ak-system/database'
+import { markSourceFailed, markSourceOk } from '@ak-system/api'
 import { createServiceCaller } from '@/lib/api-caller'
 import { hasPositiveCount, reindexHarnessScopes } from '@/lib/harness-incremental'
 
@@ -35,10 +37,12 @@ async function runCalendarSync(request: NextRequest): Promise<NextResponse> {
       calendarIds: null,
     })
     await reindexHarnessScopes(['meetings', 'people'], hasPositiveCount(result))
+    await markSourceOk(getDb(), 'calendar')
     return NextResponse.json({ ok: true, ...result })
   } catch (err) {
     console.error('[cron/calendar-sync]', err)
     const msg = err instanceof Error ? err.message : 'Calendar sync failed'
+    await markSourceFailed(getDb(), 'calendar', err instanceof Error ? err.message : 'sync failed')
     return NextResponse.json({ error: msg }, { status: 500 })
   }
 }

@@ -1590,15 +1590,18 @@ export async function executeTool(
         }
       }
 
-      const state = await caller.harness.worldState({ insightLimit: 12 })
+      const state = await caller.harness.worldState({ insightLimit: 1 })
+      // `severity` is a minimum, applied where the list is read — not a filter over an already-cut top 12.
+      const insights = await caller.harness.insights({ limit: 12, severity })
       return {
         indexedAt: state.lastIndexedAt,
         domains: state.nodesByKind,
         links: state.edgesByKind,
-        insights: (severity
-          ? state.insights.filter((i) => i.severity === severity)
-          : state.insights
-        ).map(shape),
+        // Before saying "nothing is open" or "X has not written": is the harness itself current?
+        harnessState: state.state,
+        lastReasonedAt: state.reasonedAt,
+        staleSources: state.staleSources,
+        insights: insights.map(shape),
       }
     }
 

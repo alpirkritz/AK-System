@@ -8,8 +8,9 @@
 import { TRPCError } from '@trpc/server'
 import { z } from 'zod'
 import { protectedProcedure, router } from '../trpc'
+import { tasksRouter } from './tasks'
 import { HARNESS_SCOPES, personSignals, worldStateSummary, type HarnessScope } from '../services/harness-context'
-import { indexHarnessWorldLocked } from '../services/harness-index-run'
+import { indexHarnessWorldLocked, readScopeStamps } from '../services/harness-index-run'
 import { harnessRunState, listRuns, recordRunPushed } from '../services/harness-runs'
 import { isGragMirrorEnabled } from '../services/harness-grag'
 import {
@@ -25,8 +26,12 @@ import {
 } from '../services/harness-reasoner'
 import { readHarnessStamps } from '../services/harness-stamps'
 import { completeCommitmentsOfInsight } from '../services/commitment-complete'
-import { detectorStats, listMutes, muteInsightEntity, muteTargetOf, removeMute, setDetectorMode } from '../services/harness-feedback'
-import { KIND_REGISTRY } from '../services/harness-registry'
+import { changeDetectorMode, detectorStats, judgeShadowInsight, listMutes, muteInsightEntity, muteTargetOf, removeMute, visibleMedian, VISIBLE_LIMIT } from '../services/harness-feedback'
+import { completeTasksOfInsight } from '../services/commitment-complete'
+import { KIND_REGISTRY, kindConfig } from '../services/harness-registry'
+import { checkSources, readSources, readSourceStates } from '../services/harness-sources'
+import { harnessInsights } from '@ak-system/database'
+import { eq } from 'drizzle-orm'
 import { projectContext, topicContext } from '../services/harness-entity-context'
 import { resolveNamedEntities } from '../services/memory-relevance'
 import { backfillAnalysisTags } from '../services/behavioral-backfill'
@@ -75,6 +80,7 @@ export const harnessRouter = router({
       const totalNodes = Object.values(summary.nodesByKind).reduce((a, b) => a + b, 0)
       const openCount = (await listOpenInsights(ctx.db, { limit: 200 })).length
       const run = await harnessRunState(ctx.db, openCount)
+      const sources = await readSources(ctx.db)
       return {
         ...summary,
         totalNodes,
@@ -85,6 +91,10 @@ export const harnessRouter = router({
         state: run.state,
         lastRunStatus: run.lastRunStatus,
         failingDetectors: run.failingDetectors,
+        /** When each part of the world model was last indexed, oldest first. */
+        scopes: await readScopeStamps(ctx.db),
+        /** Inputs that stopped syncing: what the harness cannot currently see. */
+        staleSources: sources.filter((s) => s.state === 'stale').map((s) => ({ source: s.source, lastOkAt: s.lastOkAt })),
         kindStats,
         gragMirror: isGragMirrorEnabled(),
       }
@@ -107,16 +117,62 @@ export const harnessRouter = router({
   }),
 
   /** Per insight kind: is it earning its place? Tier, mode, what was shown and what the owner did with it. */
-  detectorStats: protectedProcedure.query(({ ctx }) => detectorStats(ctx.db)),
+  detectorStats: protectedProcedure.query(async ({ ctx }) => {
+    const [stats, states] = await Promise.all([detectorStats(ctx.db), readSourceStates(ctx.db)])
+    return stats.map((s) => {
+      const verdict = checkSources(kindConfig(s.kind), states)
+      // The source that keeps this kind from saying anything right now, if any.
+      return { ...s, blockedBy: verdict.run ? null : verdict.reason }
+    })
+  }),
 
-  /** Switch one kind between live, shadow (runs, never shown) and off. */
+  /** Every input of the harness: when it last synced, whether it is stale, and which kinds lean on it. */
+  sources: protectedProcedure.query(async ({ ctx }) => {
+    const sources = await readSources(ctx.db)
+    return sources.map((s) => ({
+      ...s,
+      usedBy: Object.entries(KIND_REGISTRY)
+        .filter(([, cfg]) => [...cfg.requires, ...cfg.requiresAny, ...cfg.optional].includes(s.source))
+        .map(([kind]) => kind),
+    }))
+  }),
+
+  /** For a deep link to a card that is no longer in the open list. */
+  insightState: protectedProcedure
+    .input(z.object({ id: z.string().min(1) }))
+    .query(async ({ ctx, input }) => {
+      const [row] = await ctx.db.select({ status: harnessInsights.status }).from(harnessInsights).where(eq(harnessInsights.id, input.id))
+      return { status: row?.status ?? null }
+    }),
+
+  /**
+   * Switch one kind between live, shadow (runs, never shown) and off. Going live passes the gate:
+   * enough shadow evidence, and while the dashboard is over its limit, one kind in for one out.
+   * `override` is the owner's explicit "do it anyway".
+   */
   setDetectorMode: protectedProcedure
-    .input(z.object({ kind: z.string().min(1), mode: z.enum(['live', 'shadow', 'off']) }))
+    .input(z.object({ kind: z.string().min(1), mode: z.enum(['live', 'shadow', 'off']), override: z.boolean().default(false), demoteKind: z.string().optional() }))
     .mutation(async ({ ctx, input }) => {
       if (!(input.kind in KIND_REGISTRY)) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Unknown insight kind' })
-      await setDetectorMode(ctx.db, input.kind, input.mode)
+      if (input.demoteKind && !(input.demoteKind in KIND_REGISTRY)) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Unknown insight kind' })
+      // The refusal is an answer, not an error: the page shows the reason and offers the override.
+      return changeDetectorMode(ctx.db, input)
+    }),
+
+  /** The owner's verdict on one shadow card: the evidence a kind needs before it may go live. */
+  judgeShadowInsight: protectedProcedure
+    .input(z.object({ id: z.string().min(1), verdict: z.enum(['useful', 'not_useful']).nullable() }))
+    .mutation(async ({ ctx, input }) => {
+      const result = await judgeShadowInsight(ctx.db, input.id, input.verdict)
+      if (result === 'not_found') throw new TRPCError({ code: 'NOT_FOUND', message: 'Insight not found' })
+      if (result === 'not_shadow') throw new TRPCError({ code: 'CONFLICT', message: 'Only shadow cards can be judged' })
       return { ok: true as const }
     }),
+
+  /** Median visible cards per day, against the limit a new live kind is weighed by. */
+  visibleMedian: protectedProcedure
+    .input(z.object({ days: z.number().int().min(1).max(60).default(14) }).optional())
+    .query(async ({ ctx, input }) => ({ median: await visibleMedian(ctx.db, input?.days ?? 14), limit: VISIBLE_LIMIT })),
 
   /** Cards the shadow detectors produced recently: what going live would look like. */
   shadowInsights: protectedProcedure
@@ -203,11 +259,20 @@ export const harnessRouter = router({
 
   /** "טיפלתי". By default the commitments the card is about are closed as done with it. */
   markActed: protectedProcedure
-    .input(z.object({ id: z.string().min(1), closeUnderlying: z.boolean().default(true) }))
+    .input(z.object({ id: z.string().min(1), closeUnderlying: z.boolean().default(true), closeTasks: z.boolean().default(false) }))
     .mutation(async ({ ctx, input }) => {
       const result = assertInsightAction(await markInsightActed(ctx.db, input.id))
+      // Tasks first: closing a commitment detaches nothing, but the task ids are read from the commitments.
+      let tasksClosed = 0
+      if (input.closeTasks) {
+        for (const taskId of await completeTasksOfInsight(ctx.db, input.id)) {
+          // Through tasks.update so a Notion-synced task is closed there too.
+          await tasksRouter.createCaller(ctx).update({ id: taskId, status: 'done' })
+          tasksClosed++
+        }
+      }
       const commitmentsClosed = input.closeUnderlying ? await completeCommitmentsOfInsight(ctx.db, input.id) : 0
-      return { ...result, commitmentsClosed }
+      return { ...result, commitmentsClosed, tasksClosed }
     }),
 
   /**

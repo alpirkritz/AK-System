@@ -109,13 +109,19 @@ async function main() {
 
   // Relative paths: the repo root is not a workspace package, so the package names do not resolve from here.
   const { getDb, harnessInsights, harnessRuns, userSettings, sql, eq } = await import('../packages/database/src/index')
-  const { reasonAndPersist, listOpenInsights, localDay } = await import('../packages/api/src/index')
+  const { reasonAndPersist, listOpenInsights, localDay, markSourceOk, HARNESS_SOURCES } = await import('../packages/api/src/index')
   type Db = ReturnType<typeof getDb>
   const run = (db: Db, statement: string) => (db as unknown as { run: (q: unknown) => unknown }).run(sql.raw(statement))
   const all = <T>(db: Db, statement: string) => (db as unknown as { all: (q: unknown) => T[] }).all(sql.raw(statement))
   const tableExists = (db: Db, table: string) =>
     all<{ name: string }>(db, `SELECT name FROM sqlite_master WHERE type='table' AND name='${table}'`).length > 0
   const noNarrative = async () => null
+  // A replay has no syncs, so nothing would ever stamp the sources and every source-dependent
+  // detector would answer "not configured". The replay assumes healthy inputs at each simulated
+  // moment; an outage is a separate question.
+  const stampSources = async (db: Db, at: Date) => {
+    for (const source of HARNESS_SOURCES) await markSourceOk(db, source, at)
+  }
 
   console.log(`\nHarness replay — source ${args.db}`)
   console.log(`now = ${args.now.toISOString()} (local day ${localDay(args.now)}), ${args.days} days\n`)
@@ -126,6 +132,7 @@ async function main() {
     const before = await db.select({ status: harnessInsights.status }).from(harnessInsights)
     const openBefore = before.filter((r) => r.status === 'open').length
     await db.update(userSettings).set({ harnessLifecycleMigratedAt: null }).where(eq(userSettings.id, 'default'))
+    await stampSources(db, args.now)
     const result = await reasonAndPersist(db, args.now, { trigger: 'replay', narrativeWriter: noNarrative })
     const rows = await db.select().from(harnessInsights)
     const openAfter = rows.filter((r) => r.status === 'open')
@@ -203,6 +210,7 @@ async function main() {
     for (const offsetHours of [-6, 0]) {
       const at = new Date(dayEnd + offsetHours * 3600000)
       const before = new Map((await db.select({ id: harnessInsights.id, status: harnessInsights.status }).from(harnessInsights)).map((r) => [r.id, r.status]))
+      await stampSources(db, at)
       const result = await reasonAndPersist(db, at, { trigger: 'replay', narrativeWriter: noNarrative })
       if (result.status !== 'ok') partialRuns++
       const after = await db.select().from(harnessInsights)

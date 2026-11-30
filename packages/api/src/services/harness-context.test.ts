@@ -117,9 +117,8 @@ describe('indexHarnessWorld — date shapes from real sources', () => {
 
     await expect(indexHarnessWorld(db)).resolves.toBeDefined()
 
-    const spendEdges = await db.select().from(harnessEdges).where(eq(harnessEdges.kind, 'TRIGGERED_SPEND'))
-    expect(spendEdges.length).toBeGreaterThan(0)
-    for (const e of spendEdges) expect(Number.isFinite(e.weight)).toBe(true)
+    // The meeting-to-spend edge had no reader and is no longer written (harness-sources-and-coverage).
+    expect(await db.select().from(harnessEdges).where(eq(harnessEdges.kind, 'TRIGGERED_SPEND'))).toHaveLength(0)
 
     const [node] = await db.select().from(harnessNodes).where(eq(harnessNodes.id, 'financial_event:t_iso'))
     expect(node.occurredAt).toBe(`${iso(1)}T12:00:00.000Z`)

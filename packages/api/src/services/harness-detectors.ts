@@ -15,6 +15,7 @@ import {
   people,
   personEmailThreads,
   projects,
+  salesDocuments,
   tasks,
   type getDb,
 } from '@ak-system/database'
@@ -27,7 +28,8 @@ import { getOwnerProfile } from './owner-profile'
 import { listAffiliations } from './person-workspaces'
 import { loadAttention, otherAttendeeCount } from './relationship-attention'
 import { loadWorldMap, worldOf } from './world-scope'
-import type { HarnessInsightDraft, InsightSeverity } from './harness-reasoner'
+import type { SourceStates } from './harness-sources'
+import type { HarnessInsightDraft, InsightSeverity, WaitingConversations } from './harness-reasoner'
 
 type Db = ReturnType<typeof getDb>
 
@@ -41,6 +43,12 @@ export interface DetectorBase {
   selfIds: Set<string>
   /** `kind|entityNodeId` pairs the owner muted. */
   mutes: Set<string>
+  /** Relationship attention for every confirmed person, loaded once per run. */
+  attention: () => Promise<Awaited<ReturnType<typeof loadAttention>>>
+  /** The owner's mode for a kind. */
+  modeOf: (kind: string) => 'live' | 'shadow' | 'off'
+  /** Which inputs of the harness are alive right now. */
+  sources: SourceStates
 }
 
 const STALE_COMMITMENT_DAYS = 21
@@ -64,6 +72,12 @@ const PROJECT_QUIET_DAYS = 21
 const PROJECT_LOOKBACK_DAYS = 90
 const PROJECT_MIN_PRIOR_ACTIVITY = 5
 const SPEND_SPIKE_RATIO = 1.4
+const TASK_STALLED_DAYS = 21
+const QUOTE_SOON_DAYS = 7
+/** After this long past its date a quote is history, not a reminder. */
+const QUOTE_PAST_DAYS = 30
+const QUOTE_MEETING_AHEAD_DAYS = 14
+const CHASE_URGENT_DAYS = 7
 
 function shortDate(iso: string): string {
   const [, m, d] = iso.slice(0, 10).split('-')
@@ -115,6 +129,9 @@ export async function detectStaleCommitments(ctx: DetectorBase): Promise<Harness
     .filter((r) => !(r.personId && ctx.selfIds.has(r.personId)) && !isSelfPersonName(r.senderName))
     // A promise of mine with a near date and no task is the `commitment_due_no_task` card.
     .filter((r) => !(r.taskId == null && inDueWindow(r.dueInferred, today)))
+    // Once the "promise became a task and never started" card is live, a commitment with a task
+    // belongs to that card. Until then it stays here, so nothing drops off the dashboard.
+    .filter((r) => !(r.taskId != null && ctx.modeOf('promise_task_stalled') === 'live'))
   if (rows.length === 0) return []
 
   const personIds = [...new Set(rows.map((r) => r.personId).filter((id): id is string => !!id))]
@@ -234,7 +251,7 @@ export async function detectSilentBeforeMeeting(ctx: DetectorBase): Promise<Harn
   const candidates = [...meetingFor.keys()].filter((id) => !isMuted(ctx.mutes, 'silent_before_meeting', nodeId('person', id)))
   if (candidates.length === 0) return []
 
-  const attention = await loadAttention(db, { personIds: candidates, now: ctx.now })
+  const attention = await ctx.attention()
   const openCommitments = await inChunks(candidates, (chunk) =>
     db
       .select({ id: commitments.id, personId: commitments.personId, content: commitments.content, owner: commitments.owner })
@@ -247,6 +264,8 @@ export async function detectSilentBeforeMeeting(ctx: DetectorBase): Promise<Harn
     const a = attention.get(personId)
     // `status` is null when there is too little history to know this person's rhythm.
     if (!a || a.status === null || !a.lastContact) continue
+    // No channel the harness can see, and too few meetings: "quiet" would be a guess.
+    if (!a.canClaimSilence) continue
     const silentDays = daysBetween(a.lastContact.date, today)
     const threshold = Math.max(SILENCE_MIN_DAYS, SILENCE_GAP_FACTOR * a.expectedGapDays)
     if (silentDays < threshold) continue
@@ -262,6 +281,8 @@ export async function detectSilentBeforeMeeting(ctx: DetectorBase): Promise<Harn
         `אין קשר ${silentDays} ימים (בדרך כלל כל ${a.expectedGapDays})`,
         theirs.length > 0 ? `${theirs.length} התחייבויות פתוחות${owed > 0 ? ` (${owed} שלך)` : ''}` : null,
         `פגישה: ${meeting.title}`,
+        // A channel that exists for this person but is not syncing may hold the message that breaks the silence.
+        a.blindChannels.length > 0 ? `לא נבדק: ${a.blindChannels.join(', ')}` : null,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -661,4 +682,246 @@ export async function detectSpendSpike(ctx: DetectorBase): Promise<HarnessInsigh
     dedupeKey: `spend_spike_vs_meetings:${month}`,
     ttlDays: 7,
   }]
+}
+
+// ─── promise_task_stalled (N1) ─────────────────────────────────────────────
+
+/**
+ * A promise that was accepted and turned into a task, and the task has not been started for
+ * three weeks. Creating the task felt like progress; nothing happened since. One card per person.
+ */
+export async function detectPromiseTaskStalled(ctx: DetectorBase): Promise<HarnessInsightDraft[]> {
+  const { db, today } = ctx
+  const rows = (
+    await db
+      .select({
+        id: commitments.id,
+        personId: commitments.personId,
+        senderName: commitments.senderName,
+        content: commitments.content,
+        owner: commitments.owner,
+        dueInferred: commitments.dueInferred,
+        taskId: tasks.id,
+        taskTitle: tasks.title,
+        taskUpdatedAt: tasks.updatedAt,
+        taskWorkspaceId: tasks.workspaceId,
+      })
+      .from(commitments)
+      .innerJoin(tasks, eq(tasks.id, commitments.taskId))
+      .where(and(eq(commitments.status, 'accepted'), eq(tasks.status, 'not_started')))
+      .orderBy(tasks.updatedAt)
+  )
+    .filter((r) => daysBetween(localDay(r.taskUpdatedAt), today) >= TASK_STALLED_DAYS)
+    .filter((r) => !(r.personId && ctx.selfIds.has(r.personId)) && !isSelfPersonName(r.senderName))
+  if (rows.length === 0) return []
+
+  const personIds = [...new Set(rows.map((r) => r.personId).filter((id): id is string => !!id))]
+  const nameById = new Map(
+    (await inChunks(personIds, (chunk) => db.select({ id: people.id, name: people.name }).from(people).where(inArray(people.id, chunk)))).map(
+      (p) => [p.id, p.name] as const,
+    ),
+  )
+  const worldMap = await loadWorldMap(db)
+  const kindOfWorld = new Map(worldMap.worlds.map((w) => [w.id, w.kind]))
+  const isWork = (workspaceId: string | null) => {
+    const world = worldOf(worldMap, workspaceId)
+    return !!world && WORK_WORLD_KINDS.has(kindOfWorld.get(world) ?? '')
+  }
+
+  const groups = new Map<string, typeof rows>()
+  for (const r of rows) {
+    const sender = r.senderName?.trim()
+    const key = r.personId ?? (sender ? `sender:${sender}` : 'unassigned')
+    groups.set(key, [...(groups.get(key) ?? []), r])
+  }
+  const out: HarnessInsightDraft[] = []
+  for (const [key, list] of groups) {
+    const personId = list[0].personId
+    if (personId && isMuted(ctx.mutes, 'promise_task_stalled', nodeId('person', personId))) continue
+    const who = (personId ? nameById.get(personId) : null) ?? list[0].senderName ?? 'ללא שיוך'
+    const stalledDays = daysBetween(localDay(list[0].taskUpdatedAt), today)
+    // Urgent only for the owner's own overdue promise at work; the same rule as old commitments.
+    const urgent = list.some((r) => r.owner === 'me' && !!r.dueInferred && r.dueInferred.slice(0, 10) < today && isWork(r.taskWorkspaceId))
+    const line = (r: (typeof rows)[number]) =>
+      `${r.owner === 'me' ? 'אתה הבטחת' : 'הובטח לך'}: ${r.content.slice(0, 70)} (${daysBetween(localDay(r.taskUpdatedAt), today)} ימים)`
+    out.push({
+      kind: 'promise_task_stalled',
+      title:
+        list.length === 1
+          ? `${who} — הבטחה שהפכה למשימה ולא התחילה ${stalledDays} ימים`
+          : `${who} — ${list.length} הבטחות שהפכו למשימה ולא התחילו`,
+      body: `${list.slice(0, 2).map(line).join(' · ')}${urgent ? ' · עבר המועד' : ''}`,
+      severity: urgent ? 'urgent' : 'attention',
+      score: Math.min(1, 0.45 + Math.min(list.length, 5) * 0.05 + Math.min(stalledDays, 100) / 250 + (urgent ? 0.2 : 0)),
+      personId,
+      sources: [
+        ...(personId ? [{ nodeId: nodeId('person', personId), kind: 'person', label: who }] : []),
+        ...list.slice(0, 3).map((r) => ({ nodeId: nodeId('task', r.taskId), kind: 'task', label: r.taskTitle.slice(0, 60) })),
+      ],
+      materialKey: list.map((r) => nodeId('commitment', r.id)),
+      dedupeKey: `promise_task_stalled:${key}`,
+      ttlDays: 14,
+    })
+  }
+  return out
+}
+
+// ─── quote_going_stale (N3) ────────────────────────────────────────────────
+
+/**
+ * An issued quote nobody converted, close to its valid-until date or just past it. A quote is
+ * not a debt: this never speaks of payment, and it stops reminding a month after the date.
+ */
+export async function detectQuoteGoingStale(ctx: DetectorBase): Promise<HarnessInsightDraft[]> {
+  const { db, today } = ctx
+  const quotes = (
+    await db
+      .select({
+        id: salesDocuments.id,
+        clientName: salesDocuments.clientName,
+        total: salesDocuments.total,
+        currency: salesDocuments.currency,
+        validUntil: salesDocuments.validUntil,
+        personId: salesDocuments.personId,
+        companyId: salesDocuments.companyId,
+      })
+      .from(salesDocuments)
+      .where(and(eq(salesDocuments.docType, 'quote'), eq(salesDocuments.status, 'issued'), not(isNull(salesDocuments.validUntil))))
+  ).filter((q) => {
+    const day = (q.validUntil as string).slice(0, 10)
+    return day <= addDays(today, QUOTE_SOON_DAYS) && day >= addDays(today, -QUOTE_PAST_DAYS)
+  })
+  if (quotes.length === 0) return []
+
+  // Converted = some later document was made from it.
+  const converted = new Set(
+    (
+      await db
+        .select({ from: salesDocuments.relatedDocumentId })
+        .from(salesDocuments)
+        .where(inArray(salesDocuments.relatedDocumentId, quotes.map((q) => q.id)))
+    ).map((r) => r.from),
+  )
+  const open = quotes.filter((q) => !converted.has(q.id))
+  if (open.length === 0) return []
+
+  // Is anyone from the client about to be in the room?
+  const companyIds = [...new Set(open.map((q) => q.companyId).filter((id): id is string => !!id))]
+  const companyPeople = companyIds.length > 0 ? await db.select({ id: people.id, name: people.name, companyId: people.companyId }).from(people).where(inArray(people.companyId, companyIds)) : []
+  const directPeople = [...new Set(open.map((q) => q.personId).filter((id): id is string => !!id))]
+  const directNames = directPeople.length > 0 ? await db.select({ id: people.id, name: people.name }).from(people).where(inArray(people.id, directPeople)) : []
+  const candidateIds = [...new Set([...companyPeople.map((p) => p.id), ...directPeople])]
+  const upcoming =
+    candidateIds.length > 0
+      ? await db
+          .select({ personId: meetingPeople.personId, date: meetings.date })
+          .from(meetingPeople)
+          .innerJoin(meetings, eq(meetings.id, meetingPeople.meetingId))
+          .where(and(inArray(meetingPeople.personId, candidateIds), gte(meetings.date, today), lte(meetings.date, addDays(today, QUOTE_MEETING_AHEAD_DAYS))))
+          .orderBy(meetings.date)
+      : []
+  const nameOf = new Map([...companyPeople, ...directNames].map((p) => [p.id, p.name]))
+  const meetingFor = (q: (typeof open)[number]) => {
+    const ids = new Set([...(q.personId ? [q.personId] : []), ...companyPeople.filter((p) => p.companyId === q.companyId).map((p) => p.id)])
+    const hit = upcoming.find((m) => ids.has(m.personId))
+    return hit ? { name: nameOf.get(hit.personId) ?? '', date: hit.date } : null
+  }
+
+  const money = (q: (typeof open)[number]) => {
+    const amount = Math.round(Number(q.total) || 0).toLocaleString('he-IL')
+    return q.currency === 'ILS' ? `${amount} ₪` : `${amount} ${q.currency}`
+  }
+  const lines = open.map((q) => {
+    const days = daysBetween(today, (q.validUntil as string).slice(0, 10))
+    const when = days > 0 ? `פג בעוד ${days} ימים` : days === 0 ? 'פג היום' : `פג לפני ${-days} ימים`
+    const meeting = meetingFor(q)
+    return { q, days, meeting, text: `${q.clientName || q.id}: ${money(q)} · ${when}${meeting ? ` · פגישה עם ${meeting.name} ב-${shortDate(meeting.date)}` : ''}` }
+  })
+  const attention = lines.some((l) => l.meeting || (l.days >= 0 && l.days <= 3))
+  return [{
+    kind: 'quote_going_stale',
+    title: open.length === 1 ? 'הצעת מחיר אחת עומדת לפוג בלי המשך' : `${open.length} הצעות מחיר עומדות לפוג בלי המשך`,
+    body: lines.slice(0, 4).map((l) => l.text).join(' · '),
+    severity: attention ? 'attention' : 'info',
+    score: attention ? 0.6 : 0.35,
+    personId: null,
+    sources: open.slice(0, 4).map((q) => ({ nodeId: `quote:${q.id}`, kind: 'quote', label: q.clientName || q.id })),
+    materialKey: open.map((q) => `quote:${q.id}`),
+    dedupeKey: 'quote_going_stale',
+    ttlDays: 7,
+  }]
+}
+
+// ─── chased_on_two_channels (N2) ───────────────────────────────────────────
+
+const CHANNEL_LABEL = { email: 'מייל', whatsapp: 'וואטסאפ', slack: 'Slack' } as const
+
+/**
+ * The same person is waiting for an answer on two channels at once: they wrote, got nothing,
+ * and wrote again somewhere else. Their conversations are already counted in the reply backlog;
+ * this card says whom to answer first. A channel whose source is stale is not counted.
+ */
+export async function detectChasedOnTwoChannels(ctx: DetectorBase, loaded: WaitingConversations): Promise<HarnessInsightDraft[]> {
+  const { db, today } = ctx
+  const blind = new Set<string>([
+    ...(ctx.sources.gmail === 'stale' && ctx.sources.outlook_mail !== 'ok' ? ['email'] : []),
+    ...(ctx.sources.whatsapp === 'stale' ? ['whatsapp'] : []),
+    ...(ctx.sources.slack === 'stale' ? ['slack'] : []),
+  ])
+  const byPerson = new Map<string, WaitingConversations['waiting']>()
+  for (const w of loaded.waiting) {
+    if (!w.personId || blind.has(w.channel) || ctx.selfIds.has(w.personId)) continue
+    byPerson.set(w.personId, [...(byPerson.get(w.personId) ?? []), w])
+  }
+  const chased = [...byPerson.entries()].filter(([, list]) => new Set(list.map((w) => w.channel)).size >= 2)
+  if (chased.length === 0) return []
+
+  const ids = chased.map(([id]) => id).filter((id) => !isMuted(ctx.mutes, 'chased_on_two_channels', nodeId('person', id)))
+  if (ids.length === 0) return []
+  const nameById = new Map(
+    (await inChunks(ids, (chunk) => db.select({ id: people.id, name: people.name }).from(people).where(and(inArray(people.id, chunk), eq(people.status, 'confirmed'))))).map(
+      (p) => [p.id, p.name] as const,
+    ),
+  )
+  const meetingSoon = new Set(
+    (
+      await inChunks(ids, (chunk) =>
+        db
+          .select({ personId: meetingPeople.personId })
+          .from(meetingPeople)
+          .innerJoin(meetings, eq(meetings.id, meetingPeople.meetingId))
+          .where(and(inArray(meetingPeople.personId, chunk), gte(meetings.date, today), lte(meetings.date, ctx.horizon))),
+      )
+    ).map((r) => r.personId),
+  )
+
+  const out: HarnessInsightDraft[] = []
+  for (const [personId, all] of chased) {
+    const name = nameById.get(personId)
+    if (!name) continue
+    const list = [...all].sort((a, b) => a.at - b.at)
+    const firstDays = daysBetween(localDay(list[0].at), today)
+    const channels = [...new Set(list.map((w) => w.channel))]
+    const urgent = firstDays > CHASE_URGENT_DAYS && meetingSoon.has(personId)
+    out.push({
+      kind: 'chased_on_two_channels',
+      title: `${name} מחכה לך ב${channels.length === 2 ? 'שני' : String(channels.length)} ערוצים`,
+      // Channel, how long, and a mail subject. Never the text of a message.
+      body: list
+        .slice(0, 4)
+        .map((w) => `${CHANNEL_LABEL[w.channel]}: ${daysBetween(localDay(w.at), today)} ימים${w.subject ? ` · "${w.subject.slice(0, 40)}"` : ''}`)
+        .join(' · '),
+      severity: urgent ? 'urgent' : 'attention',
+      score: Math.min(1, 0.6 + channels.length * 0.05 + Math.min(firstDays, 20) / 100 + (urgent ? 0.15 : 0)),
+      personId,
+      sources: [
+        { nodeId: nodeId('person', personId), kind: 'person', label: name },
+        ...list.slice(0, 3).map((w) => ({ nodeId: w.id, kind: 'conversation', label: CHANNEL_LABEL[w.channel] })),
+      ],
+      materialKey: list.map((w) => w.id),
+      dedupeKey: `chased_on_two_channels:${personId}`,
+      ttlDays: 5,
+    })
+  }
+  return out
 }
