@@ -35,6 +35,7 @@ import { BEHAVIORAL_MIN_TRANSCRIPT_CHARS, BEHAVIORAL_WINDOW_DAYS } from '@ak-sys
 import { gmailThreadUrl } from './commitments'
 import { topicTokens } from '../lib/topic-match'
 import { writeHarnessStamp } from './harness-stamps'
+import { localDay } from '../lib/local-day'
 import { loadWorldMap, worldOf } from './world-scope'
 import { mirrorToGrag } from './harness-grag'
 import { listAffiliations, type PersonAffiliation } from './person-workspaces'
@@ -269,7 +270,7 @@ export async function indexHarnessWorld(db: Db, options: IndexOptions = {}): Pro
   const nowIso = now.toISOString()
   const windowDays = options.windowDays ?? DEFAULT_WINDOW_DAYS
   const windowStartIso = isoDaysAgo(now, windowDays)
-  const windowStartDate = windowStartIso.slice(0, 10)
+  const windowStartDate = localDay(windowStartIso)
   const windowStartMs = new Date(windowStartIso).getTime()
   const scopes = new Set(options.scopes ?? HARNESS_SCOPES)
 
@@ -868,10 +869,33 @@ export async function personSignals(db: Db, personId: string): Promise<PersonSig
     return { person, meetings: [], commitments: [], whatsapp: [], emails: [], lastSignalAt: null }
   }
 
-  const targets: Awaited<ReturnType<typeof fetchNodes>> = []
+  const fetched: Awaited<ReturnType<typeof fetchNodes>> = []
   for (let i = 0; i < targetIds.length; i += 200) {
-    targets.push(...(await fetchNodes(db, targetIds.slice(i, i + 200))))
+    fetched.push(...(await fetchNodes(db, targetIds.slice(i, i + 200))))
   }
+  // The graph keeps nodes for rows that have since been closed or deleted. A commitment the owner
+  // dismissed, or a meeting that no longer exists, must not be served to an agent as a live signal.
+  const entityIdOf = (id: string) => id.slice(id.indexOf(':') + 1)
+  const commitmentIds = fetched.filter((n) => n.kind === 'commitment').map((n) => entityIdOf(n.id))
+  const meetingIds = fetched.filter((n) => n.kind === 'meeting').map((n) => entityIdOf(n.id))
+  const liveCommitments = new Set<string>()
+  for (let i = 0; i < commitmentIds.length; i += 200) {
+    const rows = await db
+      .select({ id: commitments.id, status: commitments.status })
+      .from(commitments)
+      .where(inArray(commitments.id, commitmentIds.slice(i, i + 200)))
+    for (const row of rows) if (row.status === 'proposed' || row.status === 'accepted') liveCommitments.add(row.id)
+  }
+  const liveMeetings = new Set<string>()
+  for (let i = 0; i < meetingIds.length; i += 200) {
+    const rows = await db.select({ id: meetings.id }).from(meetings).where(inArray(meetings.id, meetingIds.slice(i, i + 200)))
+    for (const row of rows) liveMeetings.add(row.id)
+  }
+  const targets = fetched.filter((n) => {
+    if (n.kind === 'commitment') return liveCommitments.has(entityIdOf(n.id))
+    if (n.kind === 'meeting') return liveMeetings.has(entityIdOf(n.id))
+    return true
+  })
   const byId = new Map(targets.map((n) => [n.id, n]))
   const ownerByTarget = new Map(
     outgoing.map((e) => [e.toId, (safeParse(e.attrs) as { owner?: string } | null)?.owner ?? null]),

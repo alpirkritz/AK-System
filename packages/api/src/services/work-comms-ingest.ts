@@ -82,8 +82,16 @@ export function rankUnknownCorrespondents(messages: EmailHeaderMessage[], known:
  * real-human correspondents — From, To and Cc — for review: "attach to X" when the name matches
  * an existing person, otherwise "add to People". Their mail archives once they're linked.
  */
-export async function ingestWorkMail(db: Db, messages: EmailHeaderMessage[]): Promise<WorkMailIngestResult> {
+export async function ingestWorkMail(db: Db, incoming: EmailHeaderMessage[]): Promise<WorkMailIngestResult> {
+  // The account is how the owner's own messages are recognised. A bridge payload whose account is not
+  // an address would file the owner's mail as someone else's, so it is refused and reported.
+  const messages = incoming.filter((m) => m.accountEmail.includes('@'))
+  const rejectedAccounts = [...new Set(incoming.filter((m) => !m.accountEmail.includes('@')).map((m) => m.accountEmail))]
+  if (rejectedAccounts.length > 0) {
+    console.warn('[work-comms-ingest] rejected mail with an invalid accountEmail:', rejectedAccounts.join(', '))
+  }
   const result = await syncEmailThreads(db, { fetch: async () => ({ messages, accountErrors: [] }) })
+  for (const account of rejectedAccounts) result.accountErrors.push({ account, error: 'accountEmail is not an email address' })
 
   // Surface correspondents we don't know yet (review-first; mail itself isn't stored for them).
   const known = await knownEmailAddresses(db)

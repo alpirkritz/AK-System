@@ -430,6 +430,26 @@ const HARNESS_TABLES = [
   'CREATE INDEX IF NOT EXISTS idx_harness_insights_status ON harness_insights(status)',
   'CREATE INDEX IF NOT EXISTS idx_harness_insights_person_id ON harness_insights(person_id)',
   'CREATE UNIQUE INDEX IF NOT EXISTS uq_harness_insights_dedupe_key ON harness_insights(dedupe_key)',
+  `CREATE TABLE IF NOT EXISTS harness_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    trigger TEXT NOT NULL,
+    lock TEXT NOT NULL,
+    status TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    index_json TEXT,
+    detectors_json TEXT,
+    created INTEGER NOT NULL DEFAULT 0,
+    updated INTEGER NOT NULL DEFAULT 0,
+    reopened INTEGER NOT NULL DEFAULT 0,
+    retired INTEGER NOT NULL DEFAULT 0,
+    woken INTEGER NOT NULL DEFAULT 0,
+    pushed INTEGER NOT NULL DEFAULT 0,
+    hidden_by_cuts INTEGER NOT NULL DEFAULT 0,
+    model TEXT,
+    error TEXT
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_harness_runs_started_at ON harness_runs(started_at)',
 ]
 
 const EMAIL_VOICE_TABLES = [
@@ -1832,6 +1852,29 @@ function applySqliteMigrations(sqlite: Database) {
     'ALTER TABLE user_settings ADD COLUMN teams_commitment_scan_cursor TEXT',
     'ALTER TABLE identity_queue ADD COLUMN email TEXT',
     'ALTER TABLE people ADD COLUMN attention_ack_at TEXT',
+    // spec: harness-hardening
+    "ALTER TABLE harness_insights ADD COLUMN tier TEXT NOT NULL DEFAULT 'insight'",
+    "ALTER TABLE harness_insights ADD COLUMN mode TEXT NOT NULL DEFAULT 'live'",
+    'ALTER TABLE harness_insights ADD COLUMN material_key TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN closed_material_key TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN facts TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN episode INTEGER NOT NULL DEFAULT 1',
+    'ALTER TABLE harness_insights ADD COLUMN first_seen_at TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN first_shown_at TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN last_fired_at TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN clear_streak INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE harness_insights ADD COLUMN closed_by TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN closed_reason TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN resolved_at TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN snoozed_until TEXT',
+    'ALTER TABLE harness_insights ADD COLUMN push_attempts INTEGER NOT NULL DEFAULT 0',
+    'CREATE INDEX IF NOT EXISTS idx_harness_insights_status_mode_tier ON harness_insights(status, mode, tier)',
+    'ALTER TABLE person_email_threads ADD COLUMN recipient_count INTEGER',
+    'ALTER TABLE user_settings ADD COLUMN harness_index_pending_scopes TEXT',
+    'ALTER TABLE user_settings ADD COLUMN harness_lifecycle_migrated_at TEXT',
+    "ALTER TABLE user_settings ADD COLUMN harness_quiet_start TEXT NOT NULL DEFAULT '22:00'",
+    "ALTER TABLE user_settings ADD COLUMN harness_quiet_end TEXT NOT NULL DEFAULT '07:00'",
+    'ALTER TABLE user_settings ADD COLUMN harness_push_daily_max INTEGER NOT NULL DEFAULT 3',
   ]) {
     try { sqlite.prepare(sql).run() } catch (_) { /* column already exists */ }
   }
@@ -1958,6 +2001,7 @@ export const personTraitEvidence = schema.personTraitEvidence
 export const harnessNodes = schema.harnessNodes
 export const harnessEdges = schema.harnessEdges
 export const harnessInsights = schema.harnessInsights
+export const harnessRuns = schema.harnessRuns
 export const HARNESS_NODE_KINDS = schemaPg.HARNESS_NODE_KINDS
 export const HARNESS_EDGE_KINDS = schemaPg.HARNESS_EDGE_KINDS
 export const HARNESS_INSIGHT_SEVERITIES = schemaPg.HARNESS_INSIGHT_SEVERITIES
@@ -2120,6 +2164,7 @@ export type VoiceSpeakerState = (typeof schemaPg.VOICE_SPEAKER_STATES)[number]
 export type HarnessNode = typeof schemaPg.harnessNodes.$inferSelect
 export type HarnessEdge = typeof schemaPg.harnessEdges.$inferSelect
 export type HarnessInsight = typeof schemaPg.harnessInsights.$inferSelect
+export type HarnessRun = typeof schemaPg.harnessRuns.$inferSelect
 export type HarnessNodeKind = (typeof schemaPg.HARNESS_NODE_KINDS)[number]
 export type HarnessEdgeKind = (typeof schemaPg.HARNESS_EDGE_KINDS)[number]
 export type HarnessInsightSeverity = (typeof schemaPg.HARNESS_INSIGHT_SEVERITIES)[number]

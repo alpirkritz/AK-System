@@ -22,6 +22,7 @@ import {
 import { getSelfPersonIds } from './self-person'
 import { nodeId } from './harness-context'
 import type { HarnessInsightDraft, InsightSource } from './harness-reasoner'
+import { localDay } from '../lib/local-day'
 
 type Db = ReturnType<typeof getDb>
 
@@ -108,7 +109,7 @@ export async function loadAnalysisFacts(db: Db, now: Date): Promise<AnalysisFact
     .select({ meetingId: meetingPeople.meetingId, personId: meetingPeople.personId })
     .from(meetingPeople)
     .where(inArray(meetingPeople.meetingId, [...new Set(rows.map((r) => r.meetingId))]))
-  const selfIds = await getSelfPersonIds(db).catch(() => new Set<string>())
+  const selfIds = await getSelfPersonIds(db)
   const byMeeting = new Map<string, string[]>()
   for (const l of links) {
     if (selfIds.has(l.personId)) continue
@@ -119,7 +120,7 @@ export async function loadAnalysisFacts(db: Db, now: Date): Promise<AnalysisFact
     origin: 'meeting' as const,
     id: r.id,
     meetingId: r.meetingId,
-    date: (r.meetingDate || r.createdAt).slice(0, 10),
+    date: r.meetingDate ? r.meetingDate.slice(0, 10) : localDay(r.createdAt),
     score: r.score,
     improveTags: parseArray(r.improveTags).filter(isSelfTag),
     personTags: (parseArray(r.personTags) as StoredPersonTag[]).filter(
@@ -134,7 +135,7 @@ export async function loadAnalysisFacts(db: Db, now: Date): Promise<AnalysisFact
 
 /** Tagged Slack digests in the window. Only DMs carry a person; channels contribute no person-level facts. */
 async function loadSlackFacts(db: Db, sinceIso: string): Promise<AnalysisFact[]> {
-  const selfIds = await getSelfPersonIds(db).catch(() => new Set<string>())
+  const selfIds = await getSelfPersonIds(db)
   const rows = await db
     .select()
     .from(slackDigestTags)
@@ -308,7 +309,7 @@ export function detectUnclosedGoalSetting(byPerson: Map<string, AnalysisFact[]>,
   return out
 }
 
-/** All four detectors over the last 30 days. Failures return no drafts rather than throwing. */
+/** All four detectors over the last 30 days. A failed load throws: the reasoner records it as unknown, not as clear. */
 export async function runBehavioralDetectors(db: Db, now = new Date()): Promise<HarnessInsightDraft[]> {
   const facts = await loadAnalysisFacts(db, now)
   if (facts.length === 0) return []
@@ -320,6 +321,7 @@ export async function runBehavioralDetectors(db: Db, now = new Date()): Promise<
     ...detectScoreDecline(byPerson, names),
     ...detectUnclosedGoalSetting(byPerson, names),
   ]
-  // One card per person and kind is already guaranteed by dedupeKey; cap the total.
-  return drafts.sort((a, b) => b.score - a.score).slice(0, MAX_BEHAVIORAL_DRAFTS)
+  // One card per person and kind is guaranteed by dedupeKey. The ceiling of MAX_BEHAVIORAL_DRAFTS
+  // is applied when the list is read (harness-reasoner `applyReadCuts`), so a card cut today is not retired.
+  return drafts.sort((a, b) => b.score - a.score)
 }

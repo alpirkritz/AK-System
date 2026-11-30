@@ -48,6 +48,8 @@ import {
   identityQueue,
   personAliases,
   personExternalIds,
+  harnessRuns,
+  userSettings,
 } from '@ak-system/database'
 import { appRouter } from './index'
 import { createContext, createCallerFactory } from './trpc'
@@ -72,6 +74,21 @@ export async function createTestCaller() {
 export async function resetDb() {
   const db = getTestDb()
   await db.delete(harnessInsights)
+  await db.delete(harnessRuns)
+  // Tests start as an already-migrated system; the migration suite clears this stamp itself.
+  await db
+    .insert(userSettings)
+    .values({ id: 'default', harnessLifecycleMigratedAt: '2026-01-01T00:00:00.000Z', updatedAt: new Date().toISOString() })
+    .onConflictDoUpdate({
+      target: userSettings.id,
+      set: {
+        harnessLifecycleMigratedAt: '2026-01-01T00:00:00.000Z',
+        harnessIndexPendingScopes: null,
+        harnessQuietStart: '22:00',
+        harnessQuietEnd: '07:00',
+        harnessPushDailyMax: 3,
+      },
+    })
   await db.delete(harnessEdges)
   await db.delete(harnessNodes)
   await db.delete(slackMessages)

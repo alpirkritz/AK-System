@@ -20,6 +20,7 @@ import {
 import { normalizeParticipantName, parseStoredParticipants } from '../lib/calendar-participants'
 import { isSelfPersonName } from '../lib/self-identity'
 import { analysisSentiment, relationshipBoard, type RelationshipCard } from './warmth'
+import { localDay } from '../lib/local-day'
 
 type Db = ReturnType<typeof getDb>
 
@@ -266,7 +267,8 @@ export async function loadAttention(
   opts: { personIds?: string[]; now?: Date } = {},
 ): Promise<Map<string, PersonAttention & AttentionPerson>> {
   const now = opts.now ?? new Date()
-  const today = now.toISOString().slice(0, 10)
+  // The owner's day, not UTC's: a message at 01:00 local time belongs to that local day.
+  const today = localDay(now)
   const from = addDays(today, -LOOKBACK_DAYS)
   const ahead = addDays(today, SCHEDULED_AHEAD_DAYS)
   const out = new Map<string, PersonAttention & AttentionPerson>()
@@ -365,20 +367,20 @@ export async function loadAttention(
   }
   const seenDay = new Set<string>()
   for (const m of dms) {
-    const date = new Date(m.ts).toISOString().slice(0, 10)
+    const date = localDay(m.ts)
     const key = `${m.personId}:${date}`
     if (seenDay.has(key) || date > today) continue
     seenDay.add(key)
     byPerson.get(m.personId)?.push({ date, kind: 'direct', channel: 'whatsapp' })
   }
   for (const e of emails) {
-    const date = e.date.slice(0, 10)
+    const date = localDay(e.date)
     if (date <= today) byPerson.get(e.personId)?.push({ date, kind: 'direct', channel: 'email' })
   }
   for (const m of groupMsgs) {
     const personId = personByJid.get(m.sender)
     if (!personId) continue
-    const date = new Date(m.ts).toISOString().slice(0, 10)
+    const date = localDay(m.ts)
     const key = `${personId}:g:${date}`
     if (seenDay.has(key) || date > today) continue
     seenDay.add(key)

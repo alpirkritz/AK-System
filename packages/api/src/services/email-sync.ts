@@ -176,10 +176,23 @@ export async function syncEmailThreads(
     messages.sort((a, b) => a.date.localeCompare(b.date))
     const latest = messages[messages.length - 1]
     const [existing] = await db
-      .select({ id: personEmailThreads.id, date: personEmailThreads.date, messageCount: personEmailThreads.messageCount })
+      .select({
+        id: personEmailThreads.id,
+        date: personEmailThreads.date,
+        messageCount: personEmailThreads.messageCount,
+        recipientCount: personEmailThreads.recipientCount,
+      })
       .from(personEmailThreads)
       .where(and(eq(personEmailThreads.gmailThreadId, threadKey), eq(personEmailThreads.personId, personId)))
-    if (existing && existing.date >= latest.date) continue
+    // To + Cc of the latest message: more than a handful is a broadcast, not a question to the owner.
+    const recipientCount = new Set([...extractAddresses(latest.to), ...extractAddresses(latest.cc)]).size
+    if (existing && existing.date >= latest.date) {
+      // Rows synced before the column existed are filled in as their thread is fetched again.
+      if (existing.recipientCount == null && existing.date === latest.date) {
+        await db.update(personEmailThreads).set({ recipientCount }).where(eq(personEmailThreads.id, existing.id))
+      }
+      continue
+    }
     const fields = {
       subject: latest.subject || '(ללא נושא)',
       from: latest.from,
@@ -187,6 +200,7 @@ export async function syncEmailThreads(
       date: latest.date,
       snippet: clip(latest.snippet, 200) || null,
       messageCount: Math.max(existing?.messageCount ?? 0, messages.length),
+      recipientCount,
       lastSyncedAt: syncedAt,
     }
     if (existing) {

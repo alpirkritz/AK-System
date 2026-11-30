@@ -1154,6 +1154,14 @@ export const userSettings = pgTable('user_settings', {
   memoryDistilledAt: text('memory_distilled_at'),
   harnessIndexedAt: text('harness_indexed_at'),
   harnessReasonedAt: text('harness_reasoned_at'),
+  /** JSON string[] — index scopes requested while the index lock was held */
+  harnessIndexPendingScopes: text('harness_index_pending_scopes'),
+  /** One-shot guard for the harness-hardening lifecycle migration */
+  harnessLifecycleMigratedAt: text('harness_lifecycle_migrated_at'),
+  /** Local HH:MM. No harness push between start and end. */
+  harnessQuietStart: text('harness_quiet_start').notNull().default('22:00'),
+  harnessQuietEnd: text('harness_quiet_end').notNull().default('07:00'),
+  harnessPushDailyMax: integer('harness_push_daily_max').notNull().default(3),
   /** JSON DashboardPrefs — meetingWindow / taskWindow for mobile (and future web) */
   dashboardPrefs: text('dashboard_prefs'),
   /** JSON ListSortPrefs — multi-level sort defaults for dashboard, /tasks, meetings past */
@@ -1615,6 +1623,8 @@ export const personEmailThreads = pgTable('person_email_threads', {
   replyNeed: text('reply_need'),
   /** ISO timestamp of the classification. Cleared when a newer message moves `date`. */
   replyNeedAt: text('reply_need_at'),
+  /** To + Cc addresses on the latest message. Null until a sync fills it. */
+  recipientCount: integer('recipient_count'),
   lastSyncedAt: text('last_synced_at').notNull(),
   createdAt: text('created_at').notNull(),
 }, (table) => ({
@@ -1808,7 +1818,7 @@ export type HarnessEdgeKind = (typeof HARNESS_EDGE_KINDS)[number]
 export const HARNESS_INSIGHT_SEVERITIES = ['info', 'attention', 'urgent'] as const
 export type HarnessInsightSeverity = (typeof HARNESS_INSIGHT_SEVERITIES)[number]
 
-export const HARNESS_INSIGHT_STATUSES = ['open', 'dismissed', 'acted'] as const
+export const HARNESS_INSIGHT_STATUSES = ['open', 'snoozed', 'acted', 'dismissed', 'retired'] as const
 export type HarnessInsightStatus = (typeof HARNESS_INSIGHT_STATUSES)[number]
 
 export const harnessNodes = pgTable('harness_nodes', {
@@ -1866,12 +1876,63 @@ export const harnessInsights = pgTable('harness_insights', {
   /** ISO timestamp of the last push notification that included this insight; null = never pushed. */
   notifiedAt: text('notified_at'),
   factsHash: text('facts_hash'),
+  /** insight | maintenance (spec: harness-hardening). */
+  tier: text('tier').notNull().default('insight'),
+  /** live | shadow. Shadow rows run the same lifecycle but are never shown or pushed. */
+  mode: text('mode').notNull().default('live'),
+  /** JSON string[] — sorted ids of the entities the card is about right now. */
+  materialKey: text('material_key'),
+  /** JSON string[] — union of the ids the owner has closed on this row. */
+  closedMaterialKey: text('closed_material_key'),
+  /** JSON string[] — the formatted tokens (numbers, names, dates) the text is built from. */
+  facts: text('facts'),
+  episode: integer('episode').notNull().default(1),
+  firstSeenAt: text('first_seen_at'),
+  firstShownAt: text('first_shown_at'),
+  lastFiredAt: text('last_fired_at'),
+  clearStreak: integer('clear_streak').notNull().default(0),
+  /** owner | system */
+  closedBy: text('closed_by'),
+  /** acted | wrong | not_relevant | condition_cleared | source_closed | expired */
+  closedReason: text('closed_reason'),
+  resolvedAt: text('resolved_at'),
+  snoozedUntil: text('snoozed_until'),
+  pushAttempts: integer('push_attempts').notNull().default(0),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({
   statusIdx: index('idx_harness_insights_status').on(table.status),
+  statusModeTierIdx: index('idx_harness_insights_status_mode_tier').on(table.status, table.mode, table.tier),
   personIdIdx: index('idx_harness_insights_person_id').on(table.personId),
   dedupeKeyUq: uniqueIndex('uq_harness_insights_dedupe_key').on(table.dedupeKey),
+}))
+
+/** One row per harness index or reasoner run; a `running` row doubles as the lock (spec: harness-hardening). */
+export const harnessRuns = pgTable('harness_runs', {
+  id: text('id').primaryKey(),
+  /** cron_full | cron_hourly | incremental | manual | replay */
+  trigger: text('trigger').notNull(),
+  /** index | reason */
+  lock: text('lock').notNull(),
+  /** running | ok | partial | failed | skipped_locked */
+  status: text('status').notNull(),
+  startedAt: text('started_at').notNull(),
+  finishedAt: text('finished_at'),
+  /** JSON per-scope index counts */
+  indexJson: text('index_json'),
+  /** JSON `{ name, status, ms, raw, truncated, error }[]` */
+  detectorsJson: text('detectors_json'),
+  created: integer('created').notNull().default(0),
+  updated: integer('updated').notNull().default(0),
+  reopened: integer('reopened').notNull().default(0),
+  retired: integer('retired').notNull().default(0),
+  woken: integer('woken').notNull().default(0),
+  pushed: integer('pushed').notNull().default(0),
+  hiddenByCuts: integer('hidden_by_cuts').notNull().default(0),
+  model: text('model'),
+  error: text('error'),
+}, (table) => ({
+  startedAtIdx: index('idx_harness_runs_started_at').on(table.startedAt),
 }))
 
 export type PersonEmailThread = typeof personEmailThreads.$inferSelect
@@ -1882,6 +1943,7 @@ export type VoicePrint = typeof voicePrints.$inferSelect
 export type HarnessNode = typeof harnessNodes.$inferSelect
 export type HarnessEdge = typeof harnessEdges.$inferSelect
 export type HarnessInsight = typeof harnessInsights.$inferSelect
+export type HarnessRun = typeof harnessRuns.$inferSelect
 
 // Personal CFO types
 export type FinanceDebt = typeof financeDebts.$inferSelect

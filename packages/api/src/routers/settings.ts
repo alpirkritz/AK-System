@@ -19,6 +19,7 @@ import { getDashboardPrefs, setDashboardPrefs } from '../services/dashboard-pref
 import { getLayoutPrefs, resetScreenLayout, setScreenLayout } from '../services/layout-prefs'
 import { getListSortPrefs, setListSortPrefs } from '../services/list-sort-prefs'
 import { SALES_DOCUMENT_TYPES } from '@ak-system/types'
+import { isValidHhmm, readHarnessPushSettings, writeHarnessPushSettings } from '../services/harness-push-policy'
 
 const timeSchema = z.string().regex(/^\d{2}:\d{2}$/)
 
@@ -101,6 +102,20 @@ export const settingsRouter = router({
       .mutation(async ({ ctx, input }) => {
         return setBusinessProfile(input, ctx.db)
       }),
+  }),
+
+  /** Quiet hours and the daily ceiling for harness pushes (spec: harness-hardening). */
+  harnessPush: router({
+    get: protectedProcedure.query(({ ctx }) => readHarnessPushSettings(ctx.db)),
+    set: protectedProcedure
+      .input(
+        z.object({
+          quietStart: z.string().refine(isValidHhmm, 'שעה לא תקינה').optional(),
+          quietEnd: z.string().refine(isValidHhmm, 'שעה לא תקינה').optional(),
+          dailyMax: z.number().int().min(0).max(20).optional(),
+        }),
+      )
+      .mutation(({ ctx, input }) => writeHarnessPushSettings(ctx.db, input)),
   }),
 
   notifications: router({

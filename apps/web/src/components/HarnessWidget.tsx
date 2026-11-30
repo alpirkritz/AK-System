@@ -2,6 +2,7 @@
 
 import { memo, useState } from 'react'
 import Link from 'next/link'
+import { HARNESS_STATE_NOTICE } from '@ak-system/types'
 import { trpc } from '@/lib/trpc'
 
 type Severity = 'info' | 'attention' | 'urgent'
@@ -177,8 +178,9 @@ const InsightCard = memo(function InsightCard({
 const PREVIEW_COUNT = 3
 
 /**
- * Cross-domain insights from the harness. Hidden entirely when nothing is open —
- * the dashboard should not carry an empty section for a background process.
+ * Cross-domain insights from the harness. Hidden when nothing is open and the harness is healthy.
+ * When nothing is open because the harness is stale or some checks fail, it says so in one line:
+ * an empty dashboard must mean "checked, clear", never "broken".
  */
 export function HarnessWidget() {
   const [expanded, setExpanded] = useState(false)
@@ -205,7 +207,24 @@ export function HarnessWidget() {
     onError: () => setDismissingId(null),
   })
 
-  if (isLoading || insights.length === 0) return null
+  if (isLoading) return null
+  if (insights.length === 0) {
+    const state = world?.state
+    if (state !== 'stale' && state !== 'degraded') return null
+    return (
+      <section aria-label="תובנות חוצות-תחומים" data-testid="harness-health-notice">
+        <div
+          className="card px-4 py-3 flex items-center gap-3 text-[13px]"
+          style={{ borderInlineStart: '3px solid #e8c547' }}
+          role="status"
+        >
+          <span className="text-[#e8c547]">{SVG_LINK}</span>
+          <span className="text-[#c5d0e6]">{HARNESS_STATE_NOTICE[state]}</span>
+          {freshness && <span className="text-[11px] text-[#5a688c]">{freshness}</span>}
+        </div>
+      </section>
+    )
+  }
 
   const list = insights as Insight[]
   const visible = expanded ? list : list.slice(0, PREVIEW_COUNT)

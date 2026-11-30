@@ -79,7 +79,7 @@ describe('owner profile', () => {
     expect(diffPriorities([{ id: '1', title: 'A' }, { id: '2', title: 'B' }], ['B', 'A']).reordered).toBe(true)
   })
 
-  it('flags a priority whose project went quiet for a week, once per week', async () => {
+  it('flags a priority whose project went quiet for a week, under a key that does not change with the week', async () => {
     const db = getTestDb()
     await db.insert(projects).values([
       { id: 'quiet', name: 'Quiet', createdAt: NOW, updatedAt: NOW },
@@ -90,7 +90,9 @@ describe('owner profile', () => {
     const drafts = (await runDetectors(db)).filter((d) => d.kind === 'priority_neglected')
     expect(drafts).toHaveLength(1)
     expect(drafts[0].title).toContain('שקט')
-    expect(drafts[0].dedupeKey).toMatch(/^priority_neglected:pri_[0-9a-f]+:\d{4}-W\d{2}$/)
+    // The week is what the card is about, not its identity: a dismissal must hold across weeks (harness-hardening).
+    expect(drafts[0].dedupeKey).toMatch(/^priority_neglected:pri_[0-9a-f]+$/)
+    expect(drafts[0].materialKey?.[0]).toMatch(/^\d{4}-W\d{2}$/)
   })
 })
 

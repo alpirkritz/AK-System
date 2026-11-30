@@ -8,9 +8,20 @@
 import { TRPCError } from '@trpc/server'
 import { z } from 'zod'
 import { protectedProcedure, router } from '../trpc'
-import { HARNESS_SCOPES, indexHarnessWorld, personSignals, worldStateSummary, type HarnessScope } from '../services/harness-context'
+import { HARNESS_SCOPES, personSignals, worldStateSummary, type HarnessScope } from '../services/harness-context'
+import { indexHarnessWorldLocked } from '../services/harness-index-run'
+import { harnessRunState, listRuns, recordRunPushed } from '../services/harness-runs'
 import { isGragMirrorEnabled } from '../services/harness-grag'
-import { dismissInsight, insightKindStats, listOpenInsights, markInsightActed, reasonAndPersist } from '../services/harness-reasoner'
+import {
+  dismissInsight,
+  insightKindStats,
+  listOpenInsights,
+  markInsightActed,
+  markInsightsShown,
+  reasonAndPersist,
+  snoozeInsight,
+  type InsightActionResult,
+} from '../services/harness-reasoner'
 import { readHarnessStamps } from '../services/harness-stamps'
 import { projectContext, topicContext } from '../services/harness-entity-context'
 import { resolveNamedEntities } from '../services/memory-relevance'
@@ -19,6 +30,14 @@ import { personCoaching, setPersonBehavioral } from '../services/person-coaching
 
 const severitySchema = z.enum(['info', 'attention', 'urgent'])
 const scopeSchema = z.enum(HARNESS_SCOPES as [HarnessScope, ...HarnessScope[]])
+const triggerSchema = z.enum(['cron_full', 'cron_hourly', 'incremental', 'manual'])
+
+/** An owner action on a card that is gone, or already closed, is an error the UI can explain. */
+function assertInsightAction(result: InsightActionResult): { ok: true } {
+  if (result === 'not_found') throw new TRPCError({ code: 'NOT_FOUND', message: 'Insight not found' })
+  if (result === 'not_open') throw new TRPCError({ code: 'CONFLICT', message: 'Insight is no longer open' })
+  return { ok: true }
+}
 
 export const harnessRouter = router({
   /** Tags stored analyses (last 30 days only) within the daily call cap. Resumable and idempotent. */
@@ -50,23 +69,50 @@ export const harnessRouter = router({
         insightKindStats(ctx.db),
       ])
       const totalNodes = Object.values(summary.nodesByKind).reduce((a, b) => a + b, 0)
+      const openCount = (await listOpenInsights(ctx.db, { limit: 200 })).length
+      const run = await harnessRunState(ctx.db, openCount)
       return {
         ...summary,
         totalNodes,
         totalEdges: Object.values(summary.edgesByKind).reduce((a, b) => a + b, 0),
         insights,
         indexedAt: stamps.indexedAt,
-        reasonedAt: stamps.reasonedAt,
+        reasonedAt: run.lastReasonedAt ?? stamps.reasonedAt,
+        state: run.state,
+        lastRunStatus: run.lastRunStatus,
+        failingDetectors: run.failingDetectors,
         kindStats,
         gragMirror: isGragMirrorEnabled(),
       }
     }),
 
   insights: protectedProcedure
-    .input(z.object({ limit: z.number().int().min(1).max(50).default(20), severity: severitySchema.optional() }).optional())
-    .query(async ({ ctx, input }) =>
-      listOpenInsights(ctx.db, { limit: input?.limit ?? 20, severity: input?.severity }),
-    ),
+    .input(z.object({ limit: z.number().int().min(1).max(50).default(20), severity: severitySchema.optional(), tier: z.enum(['insight', 'maintenance']).optional() }).optional())
+    .query(async ({ ctx, input }) => {
+      const insights = await listOpenInsights(ctx.db, { limit: input?.limit ?? 20, severity: input?.severity, tier: input?.tier })
+      // The widget is the owner looking at the cards: this is when "shown" starts counting.
+      await markInsightsShown(ctx.db, insights.map((i) => i.id)).catch(() => undefined)
+      return insights
+    }),
+
+  /** Is the harness itself healthy? `clear` means it ran recently and found nothing; `stale` and `degraded` mean do not trust the silence. */
+  status: protectedProcedure.query(async ({ ctx }) => {
+    const openCount = (await listOpenInsights(ctx.db, { limit: 200 })).length
+    return { ...(await harnessRunState(ctx.db, openCount)), openCount }
+  }),
+
+  /** The run ledger, newest first. */
+  runs: protectedProcedure
+    .input(z.object({ limit: z.number().int().min(1).max(100).default(20) }).optional())
+    .query(({ ctx, input }) => listRuns(ctx.db, { limit: input?.limit ?? 20 })),
+
+  /** Delivery happens after the reasoner run is closed; the push step reports back here. */
+  recordPushed: protectedProcedure
+    .input(z.object({ runId: z.string().min(1), pushed: z.number().int().min(0), error: z.string().max(300).optional() }))
+    .mutation(async ({ ctx, input }) => {
+      await recordRunPushed(ctx.db, input.runId, input.pushed, input.error)
+      return { ok: true as const }
+    }),
 
   /** Every world-model node reachable from one person — meetings, commitments, chat. */
   personSignals: protectedProcedure
@@ -74,8 +120,9 @@ export const harnessRouter = router({
     .query(async ({ ctx, input }) => {
       const signals = await personSignals(ctx.db, input.personId)
       if (!signals) throw new TRPCError({ code: 'NOT_FOUND', message: 'Person not found' })
-      const insights = await listOpenInsights(ctx.db, { limit: 10 })
-      return { ...signals, insights: insights.filter((i) => i.personId === input.personId) }
+      // Asked for by person in SQL: a card about them is shown here even when it ranks below the global top.
+      const insights = await listOpenInsights(ctx.db, { limit: 20, personId: input.personId })
+      return { ...signals, insights }
     }),
 
   /** Brief, tasks, meetings, people, insights and memories for one project (by id or name). */
@@ -97,33 +144,44 @@ export const harnessRouter = router({
 
   /** Manual re-index. The cron does this on a schedule; this is the "now" button. */
   syncToGraph: protectedProcedure
-    .input(z.object({ scopes: z.array(scopeSchema).optional(), windowDays: z.number().int().min(1).max(365).optional() }).optional())
+    .input(z.object({ scopes: z.array(scopeSchema).optional(), windowDays: z.number().int().min(1).max(365).optional(), trigger: triggerSchema.optional() }).optional())
     .mutation(async ({ ctx, input }) =>
-      indexHarnessWorld(ctx.db, { scopes: input?.scopes, windowDays: input?.windowDays }),
+      indexHarnessWorldLocked(ctx.db, { scopes: input?.scopes, windowDays: input?.windowDays, trigger: input?.trigger }),
     ),
 
   /** Re-run the detectors without waiting for the cron. */
   runReasoner: protectedProcedure
-    .input(z.object({ phraseChangedOnly: z.boolean().default(false) }).optional())
+    .input(z.object({ phraseChangedOnly: z.boolean().default(false), trigger: triggerSchema.optional() }).optional())
     .mutation(async ({ ctx, input }) => {
-    const result = await reasonAndPersist(ctx.db, new Date(), { phraseChangedOnly: input?.phraseChangedOnly ?? false })
-    return { created: result.created, updated: result.updated, model: result.model, count: result.insights.length }
-  }),
+      const result = await reasonAndPersist(ctx.db, new Date(), {
+        phraseChangedOnly: input?.phraseChangedOnly ?? false,
+        trigger: input?.trigger,
+      })
+      return {
+        created: result.created,
+        updated: result.updated,
+        reopened: result.reopened,
+        retired: result.retired,
+        model: result.model,
+        count: result.insights.length,
+        runId: result.runId,
+        status: result.status,
+        failed: result.detectors.filter((d) => d.status !== 'ok' && d.status !== 'not_configured').map((d) => d.name),
+      }
+    }),
 
   /** "טיפלתי" — the positive half of the feedback signal (spec: agent-episodes). */
   markActed: protectedProcedure
     .input(z.object({ id: z.string().min(1) }))
-    .mutation(async ({ ctx, input }) => {
-      const ok = await markInsightActed(ctx.db, input.id)
-      if (!ok) throw new TRPCError({ code: 'NOT_FOUND', message: 'Insight not found' })
-      return { ok: true }
-    }),
+    .mutation(async ({ ctx, input }) => assertInsightAction(await markInsightActed(ctx.db, input.id))),
 
+  /** `wrong` = the card stated something untrue: it never returns for the same items. */
   dismissInsight: protectedProcedure
-    .input(z.object({ id: z.string().min(1) }))
-    .mutation(async ({ ctx, input }) => {
-      const ok = await dismissInsight(ctx.db, input.id)
-      if (!ok) throw new TRPCError({ code: 'NOT_FOUND', message: 'Insight not found' })
-      return { ok: true }
-    }),
+    .input(z.object({ id: z.string().min(1), reason: z.enum(['wrong', 'not_relevant']).default('not_relevant') }))
+    .mutation(async ({ ctx, input }) => assertInsightAction(await dismissInsight(ctx.db, input.id, input.reason))),
+
+  /** "לא עכשיו" — not a verdict on the card; it sleeps and wakes early if it turns urgent. */
+  snoozeInsight: protectedProcedure
+    .input(z.object({ id: z.string().min(1), days: z.union([z.literal(1), z.literal(3), z.literal(7)]) }))
+    .mutation(async ({ ctx, input }) => assertInsightAction(await snoozeInsight(ctx.db, input.id, input.days))),
 })

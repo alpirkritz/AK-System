@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
+import { HARNESS_PUSH_SETTINGS_LABELS } from '@ak-system/types'
 import { trpc } from '@/lib/trpc'
 
 type Channel = 'whatsapp' | 'push' | 'telegram'
@@ -65,6 +66,76 @@ function StatusPill({ label, ok }: { label: string; ok: boolean }) {
         style={{ background: ok ? '#34d399' : '#5a688c' }}
       />
       {label} — {ok ? 'מחובר' : 'לא מחובר'}
+    </div>
+  )
+}
+
+/** Quiet hours and the daily ceiling for harness insight pushes (spec: harness-hardening). */
+function HarnessQuietHours({ onMessage }: { onMessage: (text: string) => void }) {
+  const L = HARNESS_PUSH_SETTINGS_LABELS
+  const utils = trpc.useUtils()
+  const { data } = trpc.settings.harnessPush.get.useQuery()
+  const [draft, setDraft] = useState<{ quietStart: string; quietEnd: string; dailyMax: string } | null>(null)
+  const save = trpc.settings.harnessPush.set.useMutation({
+    onSuccess: () => {
+      utils.settings.harnessPush.get.invalidate()
+      setDraft(null)
+      onMessage(L.saved)
+    },
+    onError: (e) => onMessage(`שגיאה: ${e.message}`),
+  })
+  if (!data) return null
+  const value = draft ?? { quietStart: data.quietStart, quietEnd: data.quietEnd, dailyMax: String(data.dailyMax) }
+  const dailyMax = Number(value.dailyMax)
+  const valid = Number.isInteger(dailyMax) && dailyMax >= 0 && dailyMax <= 20
+  return (
+    <div className="mb-6" data-testid="harness-quiet-hours">
+      <div className="text-[11px] text-[#5a688c] uppercase tracking-wider mb-2">{L.title}</div>
+      <div className="card p-4">
+        <p className="text-[12px] text-[#7a89ab] mb-3">{L.description}</p>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex flex-col gap-1 text-[11px] text-[#5a688c]">
+            {L.quietStart}
+            <input
+              type="time"
+              dir="ltr"
+              className="input text-[12px] py-1 px-2 w-28 text-center"
+              value={value.quietStart}
+              onChange={(e) => setDraft({ ...value, quietStart: e.target.value })}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-[#5a688c]">
+            {L.quietEnd}
+            <input
+              type="time"
+              dir="ltr"
+              className="input text-[12px] py-1 px-2 w-28 text-center"
+              value={value.quietEnd}
+              onChange={(e) => setDraft({ ...value, quietEnd: e.target.value })}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-[#5a688c]">
+            {L.dailyMax}
+            <input
+              type="number"
+              min={0}
+              max={20}
+              dir="ltr"
+              className="input text-[12px] py-1 px-2 w-24 text-center"
+              value={value.dailyMax}
+              onChange={(e) => setDraft({ ...value, dailyMax: e.target.value })}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn-primary text-[12px]"
+            disabled={!draft || !valid || !value.quietStart || !value.quietEnd || save.isPending}
+            onClick={() => save.mutate({ quietStart: value.quietStart, quietEnd: value.quietEnd, dailyMax })}
+          >
+            {L.save}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -171,6 +242,8 @@ export default function NotificationSettingsPage() {
           {message}
         </div>
       )}
+
+      <HarnessQuietHours onMessage={setMessage} />
 
       {/* Channel status */}
       <div className="mb-6">

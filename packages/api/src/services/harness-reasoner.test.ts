@@ -301,7 +301,7 @@ describe('detectors — accepted-only', () => {
 describe('retire-on-miss', () => {
   beforeEach(resetAll)
 
-  it('retires an open insight whose dedupeKey is not in the current run', async () => {
+  it('retires an open insight after two clean runs that do not see it', async () => {
     const db = getTestDb()
     const draft: HarnessInsightDraft = {
       kind: 'stale_commitment', title: 'ישן', body: 'ב', severity: 'attention',
@@ -315,10 +315,13 @@ describe('retire-on-miss', () => {
       score: 0.5, personId: null, sources: [], dedupeKey: 'spend_spike_vs_meetings:2026-10', ttlDays: 7,
     }
     // Pinned outside any VAT filing month: with the real clock the VAT detector fires in Nov/Jan/….
-    await reasonAndPersist(db, new Date('2026-10-12T12:00:00.000Z'))  // no data, so detectors fire nothing; all open insights get retired
+    // No data, so the detector runs cleanly and finds nothing. One clear run is not enough to retire.
+    await reasonAndPersist(db, new Date('2026-10-12T12:00:00.000Z'))
+    expect((await db.select().from(harnessInsights)).every((r) => r.status === 'open' && r.clearStreak === 1)).toBe(true)
 
+    await reasonAndPersist(db, new Date('2026-10-12T13:00:00.000Z'))
     const all = await db.select().from(harnessInsights)
-    expect(all.every((r) => r.status === 'retired')).toBe(true)
+    expect(all.every((r) => r.status === 'retired' && r.closedBy === 'system' && r.closedReason === 'condition_cleared')).toBe(true)
     expect(await listOpenInsights(db)).toHaveLength(0)
   })
 })
@@ -326,7 +329,7 @@ describe('retire-on-miss', () => {
 describe('closeInsightsForCommitment', () => {
   beforeEach(resetAll)
 
-  it('dismisses open insights whose sources include the given commitment', async () => {
+  it('closes a card that was only about the given commitment', async () => {
     const db = getTestDb()
     await persistInsights(db, [{
       kind: 'silent_before_meeting', title: 'שתיקה', body: 'ב', severity: 'attention',
@@ -338,7 +341,28 @@ describe('closeInsightsForCommitment', () => {
     await closeInsightsForCommitment(db, 'c_target')
 
     const [row] = await db.select().from(harnessInsights)
-    expect(row.status).toBe('dismissed')
+    // Closed by the system, so it does not count as the owner dismissing the card.
+    expect(row.status).toBe('retired')
+    expect(row.closedBy).toBe('system')
+    expect(row.closedReason).toBe('source_closed')
+  })
+
+  it('keeps a card that is still about other commitments, minus the closed one', async () => {
+    const db = getTestDb()
+    await persistInsights(db, [{
+      kind: 'commitment_due_no_task', title: 'שתיים', body: 'ב', severity: 'attention', score: 0.6, personId: null,
+      sources: [
+        { nodeId: 'commitment:c_a', kind: 'commitment', label: 'א' },
+        { nodeId: 'commitment:c_b', kind: 'commitment', label: 'ב' },
+      ],
+      dedupeKey: 'commitment_due_no_task', ttlDays: 7,
+    }])
+
+    await closeInsightsForCommitment(db, 'c_a')
+
+    const [row] = await db.select().from(harnessInsights)
+    expect(row.status).toBe('open')
+    expect(JSON.parse(row.materialKey ?? '[]')).toEqual(['commitment:c_b'])
   })
 
   it('leaves insights that do not reference the commitment untouched', async () => {
@@ -574,7 +598,13 @@ describe('onePerPerson', () => {
     await seedPerson()
     await seedUpcomingMeeting()
     await seedCommitment('c1', 'p1', isoTs(40))
-    const insights = await runDetectors(getTestDb())
-    expect(insights.filter((i) => i.personId === 'p1')).toHaveLength(1)
+    const db = getTestDb()
+    // Both detectors fire and both rows are stored; the cut to one card happens when the list is read.
+    await reasonAndPersist(db)
+    const stored = await db.select().from(harnessInsights)
+    expect(stored.filter((r) => r.personId === 'p1' && r.status === 'open').length).toBeGreaterThanOrEqual(2)
+    // silent_before_meeting is in shadow, so the visible card for the person is the stale commitment.
+    const visible = (await listOpenInsights(db, { limit: 50 })).filter((i) => i.personId === 'p1')
+    expect(visible).toHaveLength(1)
   })
 })

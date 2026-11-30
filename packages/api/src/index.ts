@@ -276,12 +276,31 @@ export {
   type PersonSignals,
 } from './services/harness-context'
 export {
+  readHarnessPushSettings,
+  writeHarnessPushSettings,
+  harnessPushesToday,
+  harnessPushGate,
+  inQuietHours,
+  isValidHhmm,
+  recordPushOutcome,
+  type HarnessPushSettings,
+  type PushGate,
+} from './services/harness-push-policy'
+export { harnessRunState, listRuns, recordRunPushed, type HarnessRunState, type HarnessState, type StoredRun } from './services/harness-runs'
+export { indexHarnessWorldLocked } from './services/harness-index-run'
+export { localDay } from './lib/local-day'
+export {
   runDetectors,
   phraseInsights,
   persistInsights,
   reasonAndPersist,
   listOpenInsights,
   dismissInsight,
+  markInsightActed,
+  snoozeInsight,
+  markInsightsShown,
+  runDetectorsDetailed,
+  applyReadCuts,
   closeInsightsForCommitment,
   formatInsightLines,
   selectInsightsToPush,

@@ -135,3 +135,4 @@ export {
 export * from './layout'
 export * from './relationship'
 export * from './behavioral'
+export * from './harness'

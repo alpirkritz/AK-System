@@ -23,24 +23,40 @@ async function runHarnessInsights(request: NextRequest): Promise<NextResponse> {
     const caller = await createServiceCaller()
     // Worlds first: project worlds are inferred from tasks/meetings, and the graph respects them.
     await caller.worlds.reresolve().catch((err) => console.warn('[cron/harness-insights] world resolve failed', err))
-    const indexed = await caller.harness.syncToGraph({})
+    // An index failure is reported, not fatal: the detectors read the source tables and must still run.
+    let indexError: string | null = null
+    const indexed = await caller.harness.syncToGraph({ trigger: 'cron_full' }).catch((err) => {
+      indexError = err instanceof Error ? err.message : 'index failed'
+      console.error('[cron/harness-insights] index failed', indexError)
+      return null
+    })
     const standings = await refreshStaleProjectStandingsSafe()
-    const reasoned = await caller.harness.runReasoner()
+    const reasoned = await caller.harness.runReasoner({ trigger: 'cron_full' })
     const pushed = await pushHarnessInsights()
     const behavioral = await pushBehavioralInsights().catch((err) => {
       console.error('[cron] behavioral push failed', err)
       return { sent: 0 }
     })
+    if (reasoned.runId) {
+      await caller.harness
+        .recordPushed({ runId: reasoned.runId, pushed: pushed.sent + behavioral.sent, error: pushed.failed })
+        .catch((err) => console.warn('[cron/harness-insights] push record failed', err))
+    }
     return NextResponse.json({
       ok: true,
-      indexed: { nodes: indexed.nodes, edges: indexed.edges },
+      indexed: indexed ? { nodes: indexed.nodes, edges: indexed.edges, deferred: indexed.deferred } : null,
+      ...(indexError ? { indexError } : {}),
       standings,
       insights: reasoned.count,
+      status: reasoned.status,
+      failedDetectors: reasoned.failed,
       model: reasoned.model,
       sent: pushed.sent, behavioralSent: behavioral.sent,
       pushed: pushed.sent > 0,
       mode: pushed.mode,
-      ...(pushed.sent === 0 ? { reason: 'no-new-insights' } : {}),
+      ...(pushed.held ? { held: pushed.held } : {}),
+      ...(pushed.failed ? { pushFailed: pushed.failed } : {}),
+      ...(pushed.sent === 0 && !pushed.held && !pushed.failed ? { reason: 'no-new-insights' } : {}),
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'harness insights failed'

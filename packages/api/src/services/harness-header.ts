@@ -5,12 +5,14 @@
 import { getDb } from '@ak-system/database'
 import { listOpenInsights, type StoredInsight } from './harness-reasoner'
 import { readHarnessStamps } from './harness-stamps'
+import { harnessRunState, STALE_REASON_HOURS, type HarnessRunState } from './harness-runs'
+
+export { STALE_REASON_HOURS }
 
 type Db = ReturnType<typeof getDb>
 
 export const HEADER_CHAR_CAP = 1500
 export const HEADER_INSIGHTS = 5
-export const STALE_REASON_HOURS = 8
 
 const SEVERITY_RANK: Record<string, number> = { urgent: 2, attention: 1, info: 0 }
 
@@ -29,7 +31,7 @@ function agoLabel(mins: number | null): string {
 
 /** Pure renderer — exported for tests. Returns '' when the harness has never run. */
 export function renderHarnessHeader(
-  input: { insights: StoredInsight[]; indexedAt: string | null; reasonedAt: string | null },
+  input: { insights: StoredInsight[]; indexedAt: string | null; reasonedAt: string | null; run?: HarnessRunState },
   now = new Date(),
 ): string {
   const { indexedAt, reasonedAt } = input
@@ -43,11 +45,17 @@ export function renderHarnessHeader(
     '## תמונת מצב (harness)',
     `אינדקס עודכן ${agoLabel(minutesAgo(indexedAt, now))} · תובנות עודכנו ${agoLabel(reasonMins)}.`,
   ]
-  if (reasonMins === null || reasonMins > STALE_REASON_HOURS * 60) {
-    lines.push('⚠️ התמונה ישנה — קרא ל-get_harness_insights לפני שאתה נשען עליה.')
+  const stale = input.run ? input.run.state === 'stale' : reasonMins === null || reasonMins > STALE_REASON_HOURS * 60
+  const degraded = input.run?.state === 'degraded'
+  if (stale) {
+    lines.push('⚠️ התמונה ישנה — קרא ל-get_harness_insights לפני שאתה נשען עליה. אל תאמר שאין תובנות פתוחות.')
+  }
+  if (degraded) {
+    lines.push(`⚠️ חלק מהבדיקות נכשלות (${input.run?.failingDetectors.join(', ')}) — התמונה חלקית. אל תאמר שאין תובנות פתוחות.`)
   }
   if (top.length === 0) {
-    lines.push('אין תובנות פתוחות.')
+    // Empty is only good news when the harness actually looked.
+    lines.push(stale || degraded ? 'אין תובנות מוצגות, אבל המצב לא נבדק במלואו.' : `נבדק ${agoLabel(reasonMins)} · אין תובנות פתוחות.`)
   } else {
     lines.push(
       'Open cross-domain insights (treat them exactly like get_harness_insights results: raise the relevant ones under `קישורים בין תחומים:` and cite basedOn):',
@@ -71,7 +79,13 @@ export async function buildHarnessHeader(db?: Db, now = new Date()): Promise<str
       readHarnessStamps(db),
       listOpenInsights(db, { limit: 20, now }),
     ])
-    return renderHarnessHeader({ insights, ...stamps }, now)
+    // Before the first recorded run there is no ledger to read; the stamps alone decide, as before.
+    const run = await harnessRunState(db, insights.length, now)
+    const known = run.state !== 'never_ran'
+    return renderHarnessHeader(
+      { insights, indexedAt: stamps.indexedAt, reasonedAt: known ? run.lastReasonedAt : stamps.reasonedAt, ...(known ? { run } : {}) },
+      now,
+    )
   } catch (err) {
     console.warn('[harness-header] failed, omitting block', err)
     return ''

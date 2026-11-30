@@ -1,7 +1,7 @@
 # Harness Hardening — a harness you can trust, and insights worth acting on
 
 > **Slug:** `harness-hardening`
-> **Status:** Draft v3 (independent review folded in; owner answered the open questions on 2026-11-30) — awaiting go-ahead to implement
+> **Status:** v3 approved by the owner on 2026-11-30. Phase 1 implemented on `feat/harness-hardening-p1` (not deployed) — see `reports/harness-hardening.md` for the verdict, the replay on a production copy, and where the implementation differs from this text. Phases 2–4 not started.
 > **Last Updated:** 2026-11-30
 > **Baseline:** `origin/main` @ `29f56e4`
 > **Extends:** `intelligence-harness`, `harness-situation-alerts`, `harness-world-state-header`, `harness-agent-integration`, `harness-behavioral-insights`, `commitment-insight-noise`, `agent-episodes`. Where this spec changes a decision made there, "Decisions this spec changes" says so.
