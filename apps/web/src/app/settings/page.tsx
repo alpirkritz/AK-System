@@ -1,5 +1,6 @@
 'use client'
 
+import { HARNESS_DIAGNOSTICS_LABELS } from '@ak-system/types'
 import { useState, useEffect, useMemo, Suspense } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
@@ -1088,6 +1089,19 @@ export default function SettingsPage() {
 
       {/* ── Section: Notion ──────────────────────────────────────────────────── */}
       <NotionCard />
+
+      {/* ── Section: Harness diagnostics ─────────────────────────────────────── */}
+      <Link
+        href="/settings/harness"
+        className="card p-4 mb-4 flex items-center justify-between gap-3 hover:border-[#2dd4bf44] transition-colors"
+        style={{ border: '1px solid #29395d' }}
+      >
+        <div>
+          <div className="text-sm font-semibold text-[#cdd7ea]">{HARNESS_DIAGNOSTICS_LABELS.settingsLink}</div>
+          <div className="text-xs text-[#5a688c] mt-0.5">{HARNESS_DIAGNOSTICS_LABELS.settingsLinkHint}</div>
+        </div>
+        <span className="text-[#2dd4bf] text-lg">🔗</span>
+      </Link>
 
       {/* ── Section: Notifications ───────────────────────────────────────────── */}
       <Link

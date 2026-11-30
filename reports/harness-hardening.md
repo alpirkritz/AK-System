@@ -22,7 +22,7 @@ Spec: `docs/specs/harness-hardening.md`. Phase 1 covers sections A, B, D, E; fro
 - `vitest run` in `packages/api`: 167 files, 1788 tests pass. New: `harness-lifecycle.test.ts` (state machine), `harness-hardening.test.ts` (real cases, locks, ledger, migration, push policy, clock, `personSignals`), `local-day.test.ts`; `email-reply-need.test.ts` extended.
   - `pnpm test` from the repo root runs `drizzle-kit push` first, which fails on an existing test database (`index … already exists`). It works on a fresh `test-data/`. Not caused by this change.
 - `pnpm -r run lint`: pass (existing warnings only).
-- `pnpm --filter @ak-system/web build`: pass. The build skips type validation, so `tsc --noEmit -p apps/web` was run separately: 0 errors.
+- `pnpm --filter @ak-system/web build`: pass. The build skips type validation. **Correction (found in phase 2):** the "`tsc --noEmit -p apps/web`: 0 errors" first written here was wrong — `npx tsc` does not run in `apps/web` (TypeScript is not installed there), and the empty result was read as a pass. See "Type-checking" under phase 2.
 - Browser, local dev server on an empty database with one 10-hour-old run seeded: the dashboard shows "התובנות לא התעדכנו זמן רב — ייתכן שיש דברים שלא נבדקו."; `/settings/notifications` shows the quiet-hours card (RTL, `.card` / `.input` / `.btn`), saving 23:00 and 2 persisted and showed "שעות השקט נשמרו".
 - Playwright: see "End-to-end" below.
 
@@ -99,3 +99,93 @@ What it says:
 - The new spec plus `notification-preferences`, `notifications` and `person-coaching`: 17 of 17 pass.
 - Full suite (`pnpm e2e`, run alone): 131 passed, 36 failed, 2 skipped. The same suite on `main` @ `254183f`: 129 passed, 36 failed, 2 skipped. The 36 failing tests are the same tests, file and line, on both; the two extra passes are the new spec. None of the failing files concerns the harness (meetings, tasks, Slack settings, project page, trading journal and others). This change adds no e2e failure and fixes none.
 - The stale line on an empty widget has no Playwright test: the state needs an eight-hour-old run in the database, which the e2e setup cannot seed through the app. It is covered by `harnessRunState` unit tests and the browser check above.
+
+---
+
+# Phase 2 — "Close the loop"
+
+Verdict: APPROVED WITH NITS. Branch `feat/harness-hardening-p2`, cut from `main` @ `e94eae0`. The replay gate (10 visible cards) is exceeded with 17; the owner saw the numbers on 2026-11-30 and chose to keep every old commitment on the dashboard for now ("as long as it does not load the system").
+
+Covers spec sections F, the rest of G, K and L, and the phase-2 items of M.
+
+## What changed
+
+- **Feedback (F).** The card has four actions: טיפלתי, לא עכשיו (מחר / 3 ימים / שבוע), לא רלוונטי, לא נכון. "טיפלתי" on a card about commitments offers "סגור גם את ההתחייבות" (on by default) and marks them `done`. The two dismissals offer "אל תציג שוב על {שם}" when the card has one subject.
+- **Commitments.** New status `done` with `done_at`. `commitments.complete` (new) and `waiting.complete` write `done`; `dismissed` keeps meaning "this was never a commitment". Every reasoner run first closes accepted commitments whose task is done or cancelled. An action item whose commitment is done is marked `done`, not `dismissed`.
+- **Mutes** (`harness_mutes`). A muted (kind, person) pair produces no card; `project_gone_quiet` honours per-project mutes. Mutes follow a person through a merge.
+- **Modes.** Each kind runs `live`, `shadow` or `off`; the owner's choice is stored in `user_settings.harness_detector_modes` and applies at once.
+- **Stats.** Per kind over 30 days: shown, acted, dismissed, ignored (shown, left 48 hours, closed by the system), useful rate. Nothing is demoted automatically; a kind with 15 or more shown cards and under 10% useful gets a "מומלץ להעביר למצב שקט" flag and one maintenance card.
+- **Detectors (G).**
+  - `stale_commitment`: one card per person, no limit on how many commitments are read. Urgent only when a date has passed and the commitment is in a work world (task's world, else source meeting's, else the person's). The new card inherits the commitments the owner closed one by one under the old per-commitment cards.
+  - `silent_before_meeting`: one card per person; needs a known rhythm, a recorded last contact, a gap of at least twice the usual (never under 14 days) and a meeting with at most four other people. Stays in shadow.
+  - `unanswered_thread`: one card per person; the owner wrote last, the message asks something, 5 to 21 days without an answer, a meeting within a week. No classifier. Stays in shadow.
+  - `meeting_no_followthrough`: a meeting whose latest completed analysis has an action item that two days later has no task, is not dismissed, and whose commitment is missing or still a proposal. Those proposals are left out of `proposed_commitment_pile`.
+  - `calendar_overload`: a clash needs two different events that each have someone else in them. "Full" means at least the weekday median of the last eight weeks plus two, and at least the second-highest of those eight.
+  - `project_gone_quiet`: only a current priority's project, or one with five or more meetings or task changes in the 21–90 day band.
+  - `spend_spike_vs_meetings`: month to date against the same days of the three previous months; no meeting count. Stays in shadow.
+- **Dashboard (K).** תובנות (insight tier plus anything urgent), five visible and the rest behind "עוד N"; a collapsed תחזוקה row with a count. A reopened card shows "חזר" or "עדיין פתוח" and marks what is new.
+- **Diagnostics (L).** `/settings/harness`, linked from Settings: state, "הרץ עכשיו", a table per kind with a mode switch and the stats, the last 20 runs with failing or truncated detectors, the shadow cards of the last 14 days, and the mutes.
+- **Silent first run.** The first run after this release is silent like the first migration (`LIFECYCLE_VERSION = 2`): the per-person cards are not news.
+
+## Checks
+
+- `vitest run` in `packages/api`: 167 files, 1808 tests pass (20 new, 13 rewritten for the new rules).
+- `pnpm -r run lint`: pass. `pnpm --filter @ak-system/web build`: pass.
+- **Type-checking.** There is no working type gate in this repository. With the compiler that is installed (`packages/api/node_modules/.bin/tsc --noEmit -p apps/web`) the project has about 3,500 errors on `main`, nearly all cascades of the Postgres-or-SQLite database type. In that output the web files this work touched (`HarnessWidget.tsx`, `settings/harness/page.tsx`, `settings/notifications/page.tsx`, `lib/harness-push.ts`, both cron routes) have no errors, and the API files it touched show only the same cascade codes as every other API file. That is weaker than a clean compile and is the best available.
+- Browser, local dev server with seeded data: the two groups render; "טיפלתי" with the checkbox closed two commitments as `done`; "לא רלוונטי" with "אל תציג שוב על יוסי כהן" wrote the mute and removed the card; "הרץ עכשיו" in diagnostics ran and recorded a run.
+- Playwright, `e2e/harness-hardening.spec.ts`: 5 of 5 pass — act / snooze / dismiss-with-mute and removing the mute; the mode switch; the stale line on an empty widget; quiet hours (two tests). Full suite, run alone: 133 passed, 37 failed, 2 skipped. 36 of the failures are the same 36 that fail on `main`. The 37th was one of the new tests (the mode switch): the test clicked "הרץ עכשיו" and left the page before the request was sent, so no run happened. The test now waits for the server's answer, and its seeded card is made to rank first because the shared e2e database keeps other specs' cards. After the fix the spec passed 5 of 5 twice in a row on the used database; the full suite was not run again.
+
+## Replay on a production copy (snapshot 2026-11-30 13:09 UTC)
+
+Production already shows phase 1 at work: the ledger holds 14 index runs since the deploy, all `ok`. The first reasoner run on the new code had not happened yet when the snapshot was taken.
+
+```
+── 1. Migration (one run on the data as it is) ──
+run status: ok · created 23 · reopened 0 · retired 0
+open after (stored): 26 — live 17, shadow 9
+  live by kind:   stale_commitment 14, relationship_coaching 3
+  shadow by kind: unanswered_thread 9
+VISIBLE CARDS AFTER MIGRATION: 17  (deploy is blocked above 10)
+opened by this run and left un-notified (would push): 0
+
+── 2. Replay of the last 30 days — upper bound on noise, lower bound on recall ──
+kind                          mode    opened  subjects  flaps  max open  open at end
+unanswered_thread             shadow      43        37      6        33            9
+stale_commitment              live        19        19      0        17           16
+calendar_overload             live         9         9      0         1            0
+commitment_due_no_task        live         2         1      1         1            1
+meeting_no_followthrough      live         1         1      0         1            1
+reply_backlog                 live         1         1      0         1            1
+vat_filing_window             live         1         1      0         1            0
+silent_before_meeting         shadow       1         1      0         1            0
+
+visible cards per day: median 15, max 21, last day 19 · runs not fully ok: 0 of 60
+```
+
+- `unanswered_thread`: 190 cards in phase 1's replay, 43 now, one per person. Still too many to go live.
+- `silent_before_meeting`: one card in 30 days.
+- `project_gone_quiet` and `cooling_with_open_loop` no longer fire on this data.
+- **The gate fails: 17 visible cards against a limit of 10.** Fourteen are `stale_commitment`, three of them urgent. Phase 1 hid this behind its limit of 20 commitments. The data behind it: 48 accepted commitments older than 21 days, about 17 people. 35 are things others owe the owner and 13 are the owner's. 24 already have a task, and every one of those tasks is still `not_started`.
+
+## Decision on old commitments (owner, 2026-11-30): keep them all
+
+The rule stays as built (first row). The alternatives, counted on the same snapshot, are kept here in case the list proves too long:
+
+| Rule | People | Commitments |
+|---|---|---|
+| As built: every accepted commitment older than 21 days | 17 | 48 |
+| Only commitments with no task (a task is already tracking the rest) | 9 | 24 |
+| Only the owner's own promises | 7 | 13 |
+| The owner's own promises with no task | 4 | 5 |
+
+The widget shows five cards and puts the rest behind "עוד N" under any of these, so this decides what is counted and pushed, more than what is first seen.
+
+## Differences from the spec
+
+1. Contact coverage (section H) is phase 3, so `silent_before_meeting` does not check it yet. It is in shadow.
+2. `requires` (source freshness, section C) is phase 3 and is not in the registry.
+3. The diagnostics page has no sources table (section C) for the same reason.
+4. The mute option appears on a card with one subject: a person, or exactly one project. Cards about several items have no mute.
+5. The reconcile of commitments against closed tasks runs on every reasoner run, not only the full one, so no detector needs its own join on `tasks`.
+6. `closedMaterialKey` is still not pruned of ids that no longer exist (carried over from phase 1).
+7. Mobile: `waiting.complete` now writes `done`. The mobile app calls it with the same signature; no mobile change.

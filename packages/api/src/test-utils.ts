@@ -49,6 +49,7 @@ import {
   personAliases,
   personExternalIds,
   harnessRuns,
+  harnessMutes,
   userSettings,
 } from '@ak-system/database'
 import { appRouter } from './index'
@@ -75,15 +76,17 @@ export async function resetDb() {
   const db = getTestDb()
   await db.delete(harnessInsights)
   await db.delete(harnessRuns)
+  await db.delete(harnessMutes)
   // Tests start as an already-migrated system; the migration suite clears this stamp itself.
   await db
     .insert(userSettings)
-    .values({ id: 'default', harnessLifecycleMigratedAt: '2026-01-01T00:00:00.000Z', updatedAt: new Date().toISOString() })
+    .values({ id: 'default', harnessLifecycleMigratedAt: 'v2:2026-01-01T00:00:00.000Z', updatedAt: new Date().toISOString() })
     .onConflictDoUpdate({
       target: userSettings.id,
       set: {
-        harnessLifecycleMigratedAt: '2026-01-01T00:00:00.000Z',
+        harnessLifecycleMigratedAt: 'v2:2026-01-01T00:00:00.000Z',
         harnessIndexPendingScopes: null,
+        harnessDetectorModes: null,
         harnessQuietStart: '22:00',
         harnessQuietEnd: '07:00',
         harnessPushDailyMax: 3,

@@ -4,6 +4,7 @@ import {
   commitments,
   financeTransactions,
   harnessInsights,
+  meetingAnalyses,
   meetingPeople,
   meetings,
   people,
@@ -11,8 +12,10 @@ import {
   projects,
   salesDocumentPayments,
   salesDocuments,
+  tasks,
   vatEntries,
   whatsappDmMessages,
+  workspaces,
 } from '@ak-system/database'
 import { getTestDb, resetDb } from '../test-utils'
 import {
@@ -70,9 +73,20 @@ describe('detector: silent_before_meeting', () => {
     await seedPerson()
   })
 
-  it('fires when an attendee with an open commitment has gone quiet', async () => {
+  /** Someone the owner normally talks to weekly, whose last message was `daysAgo` days ago. */
+  async function seedRhythm(daysAgo: number) {
+    const db = getTestDb()
+    await db.update(people).set({ contactFrequencyDays: 7 }).where(eq(people.id, 'p1'))
+    await db.insert(whatsappDmMessages).values({
+      id: 'w_last', personId: 'p1', whatsappJid: '972500000000@s.whatsapp.net', waMessageId: 'w_last',
+      fromMe: false, text: 'נדבר', ts: Date.now() - daysAgo * 86_400_000, createdAt: NOW,
+    })
+  }
+
+  it('fires when someone with a known rhythm has been quiet for twice that long', async () => {
     await seedUpcomingMeeting()
     await seedCommitment()
+    await seedRhythm(20)
     const insights = await runDetectors(getTestDb())
 
     const hit = insights.find((i) => i.kind === 'silent_before_meeting')
@@ -94,10 +108,44 @@ describe('detector: silent_before_meeting', () => {
     expect(insights.find((i) => i.kind === 'silent_before_meeting')).toBeUndefined()
   })
 
-  it('stays quiet with no open commitment — silence alone is not a signal', async () => {
+  it('never fires on "no recorded contact": that is a missing channel, not silence', async () => {
     await seedUpcomingMeeting()
+    await seedCommitment()
+    await getTestDb().update(people).set({ contactFrequencyDays: 7 }).where(eq(people.id, 'p1'))
     const insights = await runDetectors(getTestDb())
     expect(insights.find((i) => i.kind === 'silent_before_meeting')).toBeUndefined()
+  })
+
+  it('stays quiet when the gap is under twice the usual one, and when there is no rhythm to compare to', async () => {
+    await seedUpcomingMeeting()
+    await seedCommitment()
+    await getTestDb().insert(whatsappDmMessages).values({
+      id: 'w_last', personId: 'p1', whatsappJid: '972500000000@s.whatsapp.net', waMessageId: 'w_last',
+      fromMe: false, text: 'נדבר', ts: Date.now() - 20 * 86_400_000, createdAt: NOW,
+    })
+    // No stated frequency and under four interactions: too thin to say what "quiet" means.
+    expect((await runDetectors(getTestDb())).find((i) => i.kind === 'silent_before_meeting')).toBeUndefined()
+    await getTestDb().update(people).set({ contactFrequencyDays: 14 }).where(eq(people.id, 'p1'))
+    // 20 days against a 14-day rhythm is not yet twice the gap.
+    expect((await runDetectors(getTestDb())).find((i) => i.kind === 'silent_before_meeting')).toBeUndefined()
+  })
+
+  it('ignores a large meeting: five other people is not a conversation with one of them', async () => {
+    const db = getTestDb()
+    await seedUpcomingMeeting()
+    await seedRhythm(20)
+    for (const n of [2, 3, 4, 5, 6]) {
+      await db.insert(people).values({ id: `px${n}`, name: `משתתף ${n}`, status: 'confirmed', source: 'manual', createdAt: NOW })
+      await db.insert(meetingPeople).values({ meetingId: 'm1', personId: `px${n}` })
+    }
+    expect((await runDetectors(db)).find((i) => i.kind === 'silent_before_meeting')).toBeUndefined()
+  })
+
+  it('is one card per person, keyed by the person', async () => {
+    await seedUpcomingMeeting()
+    await seedRhythm(20)
+    const insights = await runDetectors(getTestDb())
+    expect(insights.find((i) => i.kind === 'silent_before_meeting')?.dedupeKey).toBe('silent_before_meeting:p1')
   })
 })
 
@@ -120,6 +168,54 @@ describe('detector: stale_commitment', () => {
     await seedCommitment('c_new', 'p1', NOW)
     const insights = await runDetectors(getTestDb())
     expect(insights.find((i) => i.kind === 'stale_commitment')).toBeUndefined()
+  })
+
+  it('is one card per person however many commitments are open, and reads all of them', async () => {
+    const db = getTestDb()
+    for (let i = 0; i < 25; i++) await seedCommitment(`c${i}`, 'p1', isoTs(30 + i))
+    const hits = (await runDetectors(db)).filter((i) => i.kind === 'stale_commitment')
+    expect(hits).toHaveLength(1)
+    expect(hits[0].dedupeKey).toBe('stale_commitment:p1')
+    expect(hits[0].materialKey).toHaveLength(25)
+    expect(hits[0].title).toContain('25')
+  })
+
+  it('age alone is never urgent: a 60-day-old personal errand asks for attention and no more', async () => {
+    const db = getTestDb()
+    await db.insert(tasks).values({ id: 't_home', title: 'חלות', workspaceId: 'ws_personal', status: 'pending', createdAt: NOW, updatedAt: NOW })
+    await db.insert(commitments).values({
+      id: 'c_errand', personId: 'p1', owner: 'me', content: 'לקנות 3 חלות', source: 'whatsapp_dm', status: 'accepted',
+      taskId: 't_home', dueInferred: iso(-50), createdAt: isoTs(60), updatedAt: isoTs(60),
+    })
+    const hit = (await runDetectors(db)).find((i) => i.kind === 'stale_commitment')
+    expect(hit?.severity).toBe('attention')
+  })
+
+  it('is urgent when a date has passed on a work commitment', async () => {
+    const db = getTestDb()
+    await db.insert(workspaces).values({ id: 'ws_job', name: 'עבודה', kind: 'employer', createdAt: NOW, updatedAt: NOW })
+    await db.insert(tasks).values({ id: 't_work', title: 'הצעה', workspaceId: 'ws_job', status: 'pending', createdAt: NOW, updatedAt: NOW })
+    await db.insert(commitments).values({
+      id: 'c_work', personId: 'p1', owner: 'me', content: 'לשלוח הצעת מחיר', source: 'whatsapp_dm', status: 'accepted',
+      taskId: 't_work', dueInferred: iso(-20), createdAt: isoTs(40), updatedAt: isoTs(40),
+    })
+    const hit = (await runDetectors(db)).find((i) => i.kind === 'stale_commitment')
+    expect(hit?.severity).toBe('urgent')
+    expect(hit?.body).toContain('עבר המועד')
+  })
+
+  it('a commitment whose task was closed is closed with it, and stops being reported', async () => {
+    const db = getTestDb()
+    await db.insert(tasks).values({ id: 't_done', title: 'נשלח', status: 'done', createdAt: NOW, updatedAt: NOW })
+    await db.insert(commitments).values({
+      id: 'c_done', personId: 'p1', owner: 'me', content: 'לשלוח', source: 'whatsapp_dm', status: 'accepted',
+      taskId: 't_done', createdAt: isoTs(40), updatedAt: isoTs(40),
+    })
+    await reasonAndPersist(db)
+    const [row] = await db.select().from(commitments).where(eq(commitments.id, 'c_done'))
+    expect(row.status).toBe('done')
+    expect(row.doneAt).toBeTruthy()
+    expect((await db.select().from(harnessInsights)).filter((r) => r.kind === 'stale_commitment')).toHaveLength(0)
   })
 })
 
@@ -249,7 +345,7 @@ describe('reasonAndPersist', () => {
     delete process.env.GEMINI_API_KEY
     try {
       await seedUpcomingMeeting()
-      await seedCommitment()
+      await seedCommitment('c1', 'p1', isoTs(30))
       const result = await reasonAndPersist(getTestDb())
 
       expect(result.model).toBeNull()
@@ -405,25 +501,54 @@ describe('situation detectors', () => {
     await seedPerson()
   })
 
-  it('flags a recent meeting that had an attendee and produced nothing', async () => {
+  async function seedAnalysedMeeting(items: unknown[], analysedDaysAgo = 3) {
     const db = getTestDb()
     await db.insert(meetings).values({
-      id: 'm_old', title: 'סיכום לקוח', date: iso(-1), time: '10:00', createdAt: NOW, updatedAt: NOW,
+      id: 'm_old', title: 'סיכום לקוח', date: iso(-analysedDaysAgo), time: '10:00', createdAt: NOW, updatedAt: NOW,
     })
-    await db.insert(meetingPeople).values({ meetingId: 'm_old', personId: 'p1' })
+    await db.insert(meetingAnalyses).values({
+      id: 'an1', meetingId: 'm_old', source: 'notion', status: 'completed', actionItemsJson: JSON.stringify(items),
+      createdAt: isoTs(analysedDaysAgo), updatedAt: isoTs(analysedDaysAgo),
+    })
+  }
 
-    const hit = (await runDetectors(db)).find((i) => i.kind === 'meeting_no_followthrough')
+  it('flags a meeting whose analysis named something to do that nobody picked up', async () => {
+    await seedAnalysedMeeting([{ content: 'לשלוח הצעה מעודכנת' }, { content: 'לקבוע דמו', taskId: 't1' }])
+    const hit = (await runDetectors(getTestDb())).find((i) => i.kind === 'meeting_no_followthrough')
     expect(hit?.personId).toBeNull()
     expect(hit?.title).toContain('סיכום לקוח')
+    expect(hit?.body).toContain('לשלוח הצעה מעודכנת')
+    expect(hit?.materialKey).toEqual(['meeting:m_old'])
   })
 
-  it('stays quiet when the meeting already has notes', async () => {
+  it('stays quiet when every item has a task, was dismissed, or its commitment was decided', async () => {
     const db = getTestDb()
-    await db.insert(meetings).values({
-      id: 'm_old', title: 'סיכום לקוח', date: iso(-1), time: '10:00', notes: 'דיברנו', createdAt: NOW, updatedAt: NOW,
+    await db.insert(commitments).values({
+      id: 'c_acc', personId: 'p1', owner: 'me', content: 'לשלוח', source: 'meeting_analysis', sourceId: 'm_old',
+      status: 'accepted', createdAt: NOW, updatedAt: NOW,
     })
-    await db.insert(meetingPeople).values({ meetingId: 'm_old', personId: 'p1' })
+    await seedAnalysedMeeting([{ content: 'א', taskId: 't1' }, { content: 'ב', dismissed: true }, { content: 'ג', commitmentId: 'c_acc' }])
     expect((await runDetectors(db)).find((i) => i.kind === 'meeting_no_followthrough')).toBeUndefined()
+  })
+
+  it('gives the meeting two days, and does not flag a meeting that was never analysed', async () => {
+    const db = getTestDb()
+    await seedAnalysedMeeting([{ content: 'לשלוח הצעה' }], 1)
+    await db.insert(meetings).values({ id: 'm_plain', title: 'בלי ניתוח', date: iso(-3), time: '09:00', createdAt: NOW, updatedAt: NOW })
+    await db.insert(meetingPeople).values({ meetingId: 'm_plain', personId: 'p1' })
+    expect((await runDetectors(db)).find((i) => i.kind === 'meeting_no_followthrough')).toBeUndefined()
+  })
+
+  it('does not count the same waiting item twice: its proposal stays out of the pile card', async () => {
+    const db = getTestDb()
+    await db.insert(commitments).values([1, 2, 3].map((n) => ({
+      id: `c_m${n}`, personId: 'p1', owner: 'them', content: `פריט ${n}`, source: 'meeting_analysis', sourceId: 'm_old',
+      status: 'proposed', createdAt: isoTs(5), updatedAt: isoTs(5),
+    })))
+    await seedAnalysedMeeting([1, 2, 3].map((n) => ({ content: `פריט ${n}`, commitmentId: `c_m${n}` })), 5)
+    const insights = await runDetectors(db)
+    expect(insights.find((i) => i.kind === 'meeting_no_followthrough')).toBeDefined()
+    expect(insights.find((i) => i.kind === 'proposed_commitment_pile')).toBeUndefined()
   })
 
   it('flags overlapping meetings today as urgent', async () => {
@@ -432,9 +557,40 @@ describe('situation detectors', () => {
       { id: 'a', title: 'א', date: iso(0), time: '10:00', endTime: '11:00', createdAt: NOW, updatedAt: NOW },
       { id: 'b', title: 'ב', date: iso(0), time: '10:30', endTime: '11:30', createdAt: NOW, updatedAt: NOW },
     ])
+    // A clash needs someone else in both meetings.
+    expect((await runDetectors(db)).find((i) => i.kind === 'calendar_overload')).toBeUndefined()
+    await db.insert(meetingPeople).values([{ meetingId: 'a', personId: 'p1' }, { meetingId: 'b', personId: 'p1' }])
     const hit = (await runDetectors(db)).find((i) => i.kind === 'calendar_overload')
     expect(hit?.severity).toBe('urgent')
     expect(hit?.personId).toBeNull()
+  })
+
+  it('does not call the same calendar event stored twice a clash', async () => {
+    const db = getTestDb()
+    await db.insert(meetings).values([
+      { id: 'a', title: 'א', date: iso(0), time: '10:00', endTime: '11:00', calendarEventId: 'ev1', createdAt: NOW, updatedAt: NOW },
+      { id: 'b', title: 'א', date: iso(0), time: '10:00', endTime: '11:00', calendarEventId: 'ev1', createdAt: NOW, updatedAt: NOW },
+    ])
+    await db.insert(meetingPeople).values([{ meetingId: 'a', personId: 'p1' }, { meetingId: 'b', personId: 'p1' }])
+    expect((await runDetectors(db)).find((i) => i.kind === 'calendar_overload')).toBeUndefined()
+  })
+
+  it('an ordinary eight-meeting day is not an overloaded day; a day well above the usual is', async () => {
+    const db = getTestDb()
+    const day = (offset: number, count: number, tag: string) =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `${tag}_${i}`, title: `פגישה ${i}`, date: iso(offset), time: `${String(8 + i).padStart(2, '0')}:00`,
+        endTime: `${String(8 + i).padStart(2, '0')}:45`, createdAt: NOW, updatedAt: NOW,
+      }))
+    // The same weekday, eight weeks back: eight meetings every time.
+    for (let week = 1; week <= 8; week++) await db.insert(meetings).values(day(-7 * week, 8, `w${week}`))
+    await db.insert(meetings).values(day(0, 8, 'today'))
+    expect((await runDetectors(db)).find((i) => i.kind === 'calendar_overload')).toBeUndefined()
+
+    await db.insert(meetings).values(day(0, 3, 'extra').map((m, i) => ({ ...m, time: `${17 + i}:00`, endTime: `${17 + i}:45` })))
+    const hit = (await runDetectors(db)).find((i) => i.kind === 'calendar_overload')
+    expect(hit?.severity).toBe('attention')
+    expect(hit?.body).toContain('11')
   })
 
   it('turns a due promise with no task into one card and keeps it out of stale', async () => {
@@ -479,9 +635,16 @@ describe('situation detectors', () => {
     await db.insert(meetings).values({
       id: 'm_p', title: 'סטטוס', date: iso(-40), time: '09:00', projectId: 'pr1', createdAt: NOW, updatedAt: NOW,
     })
+    // One meeting two months ago is a project that ended, not one that went quiet.
+    expect((await runDetectors(db)).find((i) => i.kind === 'project_gone_quiet')).toBeUndefined()
+
+    await db.insert(meetings).values([41, 45, 50, 55].map((d) => ({
+      id: `m_p${d}`, title: 'סטטוס', date: iso(-d), time: '09:00', projectId: 'pr1', createdAt: NOW, updatedAt: NOW,
+    })))
     const hit = (await runDetectors(db)).find((i) => i.kind === 'project_gone_quiet')
     expect(hit?.body).toContain('אלגו')
     expect(hit?.personId).toBeNull()
+    expect(hit?.materialKey).toEqual(['project:pr1'])
   })
 
   it('counts ask-emails and ignores FYI, as one card', async () => {
@@ -507,9 +670,15 @@ describe('situation detectors', () => {
 
   it('does treat an ask as unanswered before a meeting', async () => {
     await seedUpcomingMeeting()
-    await seedThread('t_ask', 'תקציב', 'אפשר לשלוח')
+    // Their mail to the owner is the reply backlog's business, not this card's.
+    await seedThread('t_theirs', 'תקציב', 'אפשר לשלוח')
+    expect((await runDetectors(getTestDb())).find((i) => i.kind === 'unanswered_thread')).toBeUndefined()
+
+    // The owner asked, a week and a half ago, and nothing came back.
+    await getTestDb().update(personEmailThreads).set({ from: 'Me <me@x.com>', to: 'dana@x.com' }).where(eq(personEmailThreads.id, 't_theirs'))
     const hit = (await runDetectors(getTestDb())).find((i) => i.kind === 'unanswered_thread')
     expect(hit?.personId).toBe('p1')
+    expect(hit?.dedupeKey).toBe('unanswered_thread:p1')
   })
 
   it('opens the VAT window in the first days of a filing month', async () => {
@@ -575,7 +744,7 @@ describe('owner is never the subject', () => {
     await seedPerson('p_me', 'Alpir Kritzler')
     await seedPerson('p1', 'דנה')
     await seedUpcomingMeeting('p1')
-    await seedCommitment('c1', 'p1')
+    await seedCommitment('c1', 'p1', isoTs(40))
     const insights = await runDetectors(getTestDb())
     expect(insights.some((i) => i.personId === 'p1')).toBe(true)
   })
@@ -599,6 +768,11 @@ describe('onePerPerson', () => {
     await seedUpcomingMeeting()
     await seedCommitment('c1', 'p1', isoTs(40))
     const db = getTestDb()
+    await db.update(people).set({ contactFrequencyDays: 7 }).where(eq(people.id, 'p1'))
+    await db.insert(whatsappDmMessages).values({
+      id: 'w_last', personId: 'p1', whatsappJid: '972500000000@s.whatsapp.net', waMessageId: 'w_last',
+      fromMe: false, text: 'נדבר', ts: Date.now() - 20 * 86_400_000, createdAt: NOW,
+    })
     // Both detectors fire and both rows are stored; the cut to one card happens when the list is read.
     await reasonAndPersist(db)
     const stored = await db.select().from(harnessInsights)

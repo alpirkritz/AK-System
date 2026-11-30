@@ -78,8 +78,15 @@ export interface KindRunStatus {
   truncated: boolean
 }
 
+/** An owner close recorded under a key this card used to have. */
+export interface LegacyClose {
+  closedAt: string
+  /** What was closed then. Absent = everything the card is about now. */
+  closedIds?: string[]
+}
+
 export type LifecycleAction =
-  | { type: 'insert'; draft: LifecycleDraft; closed?: { resolvedAt: string } }
+  | { type: 'insert'; draft: LifecycleDraft; closed?: { resolvedAt: string }; closedMaterialKey?: string[] }
   | { type: 'refresh'; row: LifecycleRow; draft: LifecycleDraft }
   | { type: 'reopen'; row: LifecycleRow; draft: LifecycleDraft; clearNotified: boolean }
   | { type: 'touch'; row: LifecycleRow; draft: LifecycleDraft }
@@ -174,7 +181,7 @@ export function planLifecycle(
   drafts: LifecycleDraft[],
   kindStatus: Map<string, KindRunStatus>,
   now: Date,
-  legacyClosedAt: Map<string, string> = new Map(),
+  legacy: Map<string, LegacyClose> = new Map(),
 ): LifecycleAction[] {
   const actions: LifecycleAction[] = []
   const byKey = new Map(rows.map((r) => [r.dedupeKey, r]))
@@ -186,9 +193,24 @@ export function planLifecycle(
     const cfg = kindConfig(draft.kind)
     const row = byKey.get(draft.dedupeKey)
     if (!row) {
-      const closedAt = legacyClosedAt.get(draft.dedupeKey)
-      const insideCooldown = closedAt != null && now.getTime() - new Date(closedAt).getTime() < cfg.cooldownDays * DAY_MS
-      actions.push(insideCooldown ? { type: 'insert', draft, closed: { resolvedAt: closedAt } } : { type: 'insert', draft })
+      const old = legacy.get(draft.dedupeKey)
+      if (!old) {
+        actions.push({ type: 'insert', draft })
+        continue
+      }
+      // The card is new but the owner already answered it under its old key. Judge it as if this
+      // row had been closed then: it starts closed unless its own rule says it may return.
+      const closedIds = old.closedIds ?? draft.materialKey
+      const asClosed: LifecycleRow = {
+        id: '', kind: draft.kind, dedupeKey: draft.dedupeKey, status: 'dismissed', severity: draft.severity, title: '', body: '', score: 0,
+        factsHash: null, materialKey: draft.materialKey, closedMaterialKey: closedIds, closedBy: 'owner', closedReason: 'not_relevant',
+        resolvedAt: old.closedAt, updatedAt: old.closedAt, snoozedUntil: null, expiresAt: null, clearStreak: 0, episode: 1, notifiedAt: null,
+      }
+      actions.push(
+        ownerClosedReopens(asClosed, draft, cfg, now)
+          ? { type: 'insert', draft, closedMaterialKey: closedIds }
+          : { type: 'insert', draft, closed: { resolvedAt: old.closedAt }, closedMaterialKey: closedIds },
+      )
       continue
     }
     if (row.status === 'open') {
@@ -285,23 +307,49 @@ export async function loadLifecycleRows(db: Db, dedupeKeys: string[]): Promise<L
 }
 
 /**
- * `priority_neglected` used to embed the ISO week in its key, so a dismissal lasted a week.
- * The key no longer does; a new row inherits the latest owner close of the old weekly rows.
+ * Two kinds changed their key, and a new key must not forget what the owner already said:
+ *   - `priority_neglected` used to embed the ISO week, so a dismissal lasted a week.
+ *   - `stale_commitment` used to be one card per commitment and is now one per person. The new
+ *     card inherits the commitments the owner closed one by one, so only a new one brings it back.
  */
-export async function legacyClosedAtForDrafts(db: Db, drafts: LifecycleDraft[]): Promise<Map<string, string>> {
-  const out = new Map<string, string>()
-  const keys = [...new Set(drafts.filter((d) => d.kind === 'priority_neglected').map((d) => d.dedupeKey))]
-  if (keys.length === 0) return out
-  const rows = await db
-    .select({ dedupeKey: harnessInsights.dedupeKey, status: harnessInsights.status, updatedAt: harnessInsights.updatedAt, resolvedAt: harnessInsights.resolvedAt })
-    .from(harnessInsights)
-    .where(or(...keys.map((k) => like(harnessInsights.dedupeKey, `${k}:%`))))
-  for (const r of rows) {
-    if (r.status !== 'dismissed' && r.status !== 'acted') continue
-    const key = keys.find((k) => r.dedupeKey.startsWith(`${k}:`))
-    if (!key) continue
-    const at = r.resolvedAt ?? r.updatedAt
-    if (!out.has(key) || (out.get(key) as string) < at) out.set(key, at)
+export async function legacyClosedAtForDrafts(db: Db, drafts: LifecycleDraft[]): Promise<Map<string, LegacyClose>> {
+  const out = new Map<string, LegacyClose>()
+  const ownerClosed = (r: { status: string; closedBy: string | null }) => (r.status === 'dismissed' || r.status === 'acted') && r.closedBy !== 'system'
+
+  const priorityKeys = [...new Set(drafts.filter((d) => d.kind === 'priority_neglected').map((d) => d.dedupeKey))]
+  if (priorityKeys.length > 0) {
+    const rows = await db
+      .select({ dedupeKey: harnessInsights.dedupeKey, status: harnessInsights.status, closedBy: harnessInsights.closedBy, updatedAt: harnessInsights.updatedAt, resolvedAt: harnessInsights.resolvedAt })
+      .from(harnessInsights)
+      .where(or(...priorityKeys.map((k) => like(harnessInsights.dedupeKey, `${k}:%`))))
+    for (const r of rows) {
+      if (!ownerClosed(r)) continue
+      const key = priorityKeys.find((k) => r.dedupeKey.startsWith(`${k}:`))
+      if (!key) continue
+      const at = r.resolvedAt ?? r.updatedAt
+      const cur = out.get(key)
+      if (!cur || cur.closedAt < at) out.set(key, { closedAt: at })
+    }
+  }
+
+  const staleDrafts = drafts.filter((d) => d.kind === 'stale_commitment')
+  if (staleDrafts.length > 0) {
+    const rows = await db
+      .select({ dedupeKey: harnessInsights.dedupeKey, status: harnessInsights.status, closedBy: harnessInsights.closedBy, updatedAt: harnessInsights.updatedAt, resolvedAt: harnessInsights.resolvedAt })
+      .from(harnessInsights)
+      .where(eq(harnessInsights.kind, 'stale_commitment'))
+    // Old key: `stale_commitment:<commitmentId>`.
+    const closedAtByCommitment = new Map<string, string>()
+    for (const r of rows) {
+      if (!ownerClosed(r)) continue
+      closedAtByCommitment.set(`commitment:${r.dedupeKey.slice('stale_commitment:'.length)}`, r.resolvedAt ?? r.updatedAt)
+    }
+    for (const d of staleDrafts) {
+      const closedIds = d.materialKey.filter((id) => closedAtByCommitment.has(id))
+      if (closedIds.length === 0) continue
+      const closedAt = closedIds.map((id) => closedAtByCommitment.get(id) as string).sort().pop() as string
+      out.set(d.dedupeKey, { closedAt, closedIds })
+    }
   }
   return out
 }
@@ -313,7 +361,13 @@ export async function legacyClosedAtForDrafts(db: Db, drafts: LifecycleDraft[]):
 export async function applyLifecycle(
   db: Db,
   actions: LifecycleAction[],
-  options: { now: Date; text?: Map<string, { title: string; body: string }>; silent?: boolean },
+  options: {
+    now: Date
+    text?: Map<string, { title: string; body: string }>
+    silent?: boolean
+    /** The owner's mode for a kind, when it differs from the registry default. */
+    modeOf?: (kind: string) => 'live' | 'shadow'
+  },
 ): Promise<LifecycleCounts> {
   const { now } = options
   const nowIso = now.toISOString()
@@ -333,7 +387,7 @@ export async function applyLifecycle(
       facts: JSON.stringify(draft.facts),
       factsHash: insightFactsHash(draft),
       tier: cfg.tier,
-      mode: cfg.mode,
+      mode: options.modeOf?.(draft.kind) ?? cfg.mode,
       generatedAt: nowIso,
       expiresAt: new Date(now.getTime() + draft.ttlDays * DAY_MS).toISOString(),
       lastFiredAt: nowIso,
@@ -357,8 +411,16 @@ export async function applyLifecycle(
           firstSeenAt: nowIso,
           createdAt: nowIso,
           ...(closed
-            ? { closedBy: 'owner', closedReason: 'not_relevant', resolvedAt: closed.resolvedAt, closedMaterialKey: material(action.draft) }
-            : { notifiedAt: options.silent ? nowIso : null }),
+            ? {
+                closedBy: 'owner',
+                closedReason: 'not_relevant',
+                resolvedAt: closed.resolvedAt,
+                closedMaterialKey: JSON.stringify([...(action.closedMaterialKey ?? action.draft.materialKey)].sort()),
+              }
+            : {
+                notifiedAt: options.silent ? nowIso : null,
+                ...(action.closedMaterialKey ? { closedMaterialKey: JSON.stringify([...action.closedMaterialKey].sort()) } : {}),
+              }),
         })
         if (!closed) counts.created++
         break
@@ -435,20 +497,29 @@ export async function applyLifecycle(
 
 // ─── One-time migration of rows written before the lifecycle existed ───────
 
+/**
+ * Bumped whenever a release changes card keys or rules in a way that makes the first run after
+ * it open cards for things that are not news (v2: `stale_commitment` became one card per person).
+ * That first run is silent: what it opens is marked as already notified.
+ */
+export const LIFECYCLE_VERSION = 2
+const versionStamp = (iso: string) => `v${LIFECYCLE_VERSION}:${iso}`
+
 export async function lifecycleMigrationPending(db: Db): Promise<boolean> {
   const [row] = await db
     .select({ at: userSettings.harnessLifecycleMigratedAt })
     .from(userSettings)
     .where(eq(userSettings.id, SETTINGS_ID))
     .limit(1)
-  return !row?.at
+  return !row?.at || !row.at.startsWith(`v${LIFECYCLE_VERSION}:`)
 }
 
 export async function markLifecycleMigrated(db: Db, now: Date): Promise<void> {
   const nowIso = now.toISOString()
+  const stamp = versionStamp(nowIso)
   const [row] = await db.select({ id: userSettings.id }).from(userSettings).where(eq(userSettings.id, SETTINGS_ID)).limit(1)
-  if (row) await db.update(userSettings).set({ harnessLifecycleMigratedAt: nowIso }).where(eq(userSettings.id, SETTINGS_ID))
-  else await db.insert(userSettings).values({ id: SETTINGS_ID, harnessLifecycleMigratedAt: nowIso, updatedAt: nowIso })
+  if (row) await db.update(userSettings).set({ harnessLifecycleMigratedAt: stamp }).where(eq(userSettings.id, SETTINGS_ID))
+  else await db.insert(userSettings).values({ id: SETTINGS_ID, harnessLifecycleMigratedAt: stamp, updatedAt: nowIso })
 }
 
 /**

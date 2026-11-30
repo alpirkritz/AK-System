@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { TRPCError } from '@trpc/server'
 import { eq } from 'drizzle-orm'
 import { commitments, people, tasks } from '@ak-system/database'
+import { completeCommitment } from '../services/commitment-complete'
 import { router, protectedProcedure } from '../trpc'
 import { listOwedByMe, listWaiting } from '../services/waiting'
 import { ensureSelfPerson } from '../services/self-person'
@@ -58,19 +59,16 @@ export const waitingRouter = router({
   complete: protectedProcedure
     .input(z.object({ kind: z.enum(['task', 'commitment']), id: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
-      const now = new Date().toISOString()
       if (input.kind === 'task') {
         // Through tasks.update so a Notion-synced task is closed there too.
         const [row] = await ctx.db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, input.id)).limit(1)
         if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'המשימה לא נמצאה' })
         await tasksRouter.createCaller(ctx).update({ id: input.id, status: 'done' })
       } else {
-        const res = await ctx.db
-          .update(commitments)
-          .set({ status: 'dismissed', updatedAt: now })
-          .where(eq(commitments.id, input.id))
-          .returning({ id: commitments.id })
-        if (res.length === 0) throw new TRPCError({ code: 'NOT_FOUND', message: 'ההתחייבות לא נמצאה' })
+        // Delivered, not dismissed: `dismissed` is reserved for "this was never a commitment".
+        const [row] = await ctx.db.select({ id: commitments.id }).from(commitments).where(eq(commitments.id, input.id)).limit(1)
+        if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'ההתחייבות לא נמצאה' })
+        await completeCommitment(ctx.db, input.id)
       }
       return { ok: true }
     }),

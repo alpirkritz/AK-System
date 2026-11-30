@@ -62,7 +62,11 @@ export const KIND_REGISTRY: Record<string, KindConfig> = {
   score_decline: kind({ cooldownDays: 30 }),
   unclosed_goal_setting: kind({ cooldownDays: 30 }),
   relationship_coaching: kind({ retire: 'ttl_only', hysteresis: false, cooldownDays: 30 }),
+  harness_detector_review: kind({ tier: 'maintenance', cooldownDays: 30 }),
 }
+
+/** The harness's own notice that a detector is not earning its place. */
+export const DETECTOR_REVIEW_KIND = 'harness_detector_review'
 
 export function kindConfig(kindName: string): KindConfig {
   return KIND_REGISTRY[kindName] ?? DEFAULTS

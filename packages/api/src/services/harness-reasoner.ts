@@ -11,13 +11,10 @@
  * so the harness keeps working when the LLM is down.
  */
 import { GoogleGenerativeAI, type GenerationConfig } from '@google/generative-ai'
-import { and, desc, eq, gte, inArray, isNull, lt, lte, not, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm'
 import {
   commitments,
-  financeTransactions,
   harnessInsights,
-  meetingNotes,
-  meetingPeople,
   meetings,
   people,
   personEmailThreads,
@@ -33,7 +30,7 @@ import {
   type getDb,
 } from '@ak-system/database'
 import { attentionReasonText, isInterrupting, loadAttention } from './relationship-attention'
-import { getOwnerEmails, isSelfPersonName } from '../lib/self-identity'
+import { getOwnerEmails } from '../lib/self-identity'
 import { addDays, daysBetween, localDay, localDayStartIso } from '../lib/local-day'
 import { getSelfPersonIds } from './self-person'
 import { nodeId } from './harness-context'
@@ -59,7 +56,20 @@ import {
   type KindRunStatus,
   type LifecycleDraft,
 } from './harness-lifecycle'
-import { kindConfig, type InsightTier } from './harness-registry'
+import { DETECTOR_REVIEW_KIND, kindConfig, type InsightTier } from './harness-registry'
+import {
+  detectCalendarOverload,
+  detectMeetingNoFollowthrough,
+  detectProjectGoneQuiet,
+  detectSilentBeforeMeeting,
+  detectSpendSpike,
+  detectStaleCommitments,
+  detectUnansweredThread,
+  loadFollowthrough,
+  type Followthrough,
+} from './harness-detectors'
+import { detectorStats, effectiveMode, isMuted, loadMuteSet, readDetectorModeOverrides, type DetectorMode } from './harness-feedback'
+import { reconcileCommitmentsWithTasks } from './commitment-complete'
 import { beginRun, finishRun, pruneRuns, type DetectorRunRecord, type DetectorStatus, type HarnessRunTrigger } from './harness-runs'
 
 type Db = ReturnType<typeof getDb>
@@ -104,14 +114,6 @@ export interface ReasonResult {
   detectors: DetectorRunRecord[]
 }
 
-/** No contact on any channel (meeting, recording, WhatsApp DM or group, email) for this long counts as silence. */
-const SILENCE_DAYS = 14
-/** An open commitment older than this is stale regardless of other signals. */
-const STALE_COMMITMENT_DAYS = 21
-/** Monthly spend this far above the trailing average is a spike. */
-const SPEND_SPIKE_RATIO = 1.4
-/** An email thread with no follow-up for this long is worth surfacing. */
-const UNANSWERED_THREAD_DAYS = 5
 /** The reply gate looks at mail this old: younger is still in motion, older is history. */
 const EMAIL_REPLY_MIN_DAYS = 2
 const EMAIL_REPLY_MAX_DAYS = 21
@@ -125,20 +127,10 @@ const DUE_WINDOW_DAYS = 7
 /** Proposed commitments older than this, and not already in the due window, pile up. */
 const PROPOSED_PILE_DAYS = 3
 const PROPOSED_PILE_MIN = 3
-/** A meeting this many days back with no notes and no task is unfinished. */
-const FOLLOWTHROUGH_DAYS = 3
-/** Six meetings or five hours in one day is a full day. */
-const OVERLOAD_MEETINGS = 6
-const OVERLOAD_MINUTES = 5 * 60
 /** An issued invoice with no due date is late after this many days. */
 const INVOICE_OPEN_DAYS = 30
 /** Past-due by this much is urgent, not just attention. */
 const INVOICE_URGENT_DAYS = 14
-const STALE_COMMITMENT_LIMIT = 20
-const UNANSWERED_THREAD_LIMIT = 20
-/** A project with motion in this older band and none recently has gone quiet. */
-const PROJECT_QUIET_DAYS = 21
-const PROJECT_LOOKBACK_DAYS = 90
 /** WhatsApp: their last message, unanswered this long, counts toward the reply pile. */
 const WA_REPLY_DAYS = 2
 const REPLY_BACKLOG_MIN = 3
@@ -181,6 +173,10 @@ interface DetectorContext {
   replyNeed: ReplyNeedGate
   /** `people` rows that are the owner. Never the subject of a person-scoped insight. */
   selfIds: Set<string>
+  /** `kind|entityNodeId` pairs the owner muted. */
+  mutes: Set<string>
+  /** Meetings whose action items nobody picked up, and the proposed commitments that belong to them. */
+  followthrough: Followthrough
 }
 
 /** What a detector may hand back beside its drafts. */
@@ -191,7 +187,7 @@ interface DetectorOutput {
   note?: string
 }
 
-type DetectorDependency = 'replyNeed' | 'self'
+type DetectorDependency = 'replyNeed' | 'self' | 'followthrough'
 
 interface DetectorSpec {
   name: string
@@ -215,94 +211,6 @@ interface ReplyNeedGate {
   threads: GateThread[]
   /** Some threads are still unlabelled (classification cap, or no model key). */
   truncated: boolean
-}
-
-/** Upcoming meeting + attendee gone quiet + an open commitment between you. */
-async function detectSilentBeforeMeeting(ctx: DetectorContext): Promise<HarnessInsightDraft[]> {
-  const { db, today, horizon } = ctx
-  const upcoming = await db
-    .select({ id: meetings.id, title: meetings.title, date: meetings.date })
-    .from(meetings)
-    .where(and(gte(meetings.date, today), lte(meetings.date, horizon)))
-    .orderBy(meetings.date)
-  if (upcoming.length === 0) return []
-
-  const links = await db
-    .select({ meetingId: meetingPeople.meetingId, personId: meetingPeople.personId })
-    .from(meetingPeople)
-    .where(inArray(meetingPeople.meetingId, upcoming.map((m) => m.id)))
-  if (links.length === 0) return []
-
-  const personIds = [...new Set(links.map((l) => l.personId))].filter((id) => !ctx.selfIds.has(id))
-  if (personIds.length === 0) return []
-  const peopleRows = await db
-    .select({ id: people.id, name: people.name })
-    .from(people)
-    .where(and(inArray(people.id, personIds), eq(people.status, 'confirmed')))
-  const nameById = new Map(peopleRows.map((p) => [p.id, p.name]))
-
-  const openCommitments = await db
-    .select({ id: commitments.id, personId: commitments.personId, content: commitments.content, owner: commitments.owner })
-    .from(commitments)
-    .where(and(inArray(commitments.status, ['accepted']), inArray(commitments.personId, personIds)))
-  const commitmentsByPerson = new Map<string, typeof openCommitments>()
-  for (const c of openCommitments) {
-    if (!c.personId) continue
-    const list = commitmentsByPerson.get(c.personId) ?? []
-    list.push(c)
-    commitmentsByPerson.set(c.personId, list)
-  }
-
-  // Last contact across every channel, not just WhatsApp DMs — a meeting, a recording or a
-  // word in a shared group all count as talking.
-  const attention = await loadAttention(db, { personIds: [...commitmentsByPerson.keys()], now: ctx.now })
-  const out: HarnessInsightDraft[] = []
-  const seen = new Set<string>()
-
-  for (const link of links) {
-    if (ctx.selfIds.has(link.personId)) continue
-    const name = nameById.get(link.personId)
-    if (!name) continue
-    const personCommitments = commitmentsByPerson.get(link.personId) ?? []
-    if (personCommitments.length === 0) continue
-
-    const key = `${link.meetingId}:${link.personId}`
-    if (seen.has(key)) continue
-    seen.add(key)
-
-    const lastContact = attention.get(link.personId)?.lastContact?.date ?? null
-    const silentDays = lastContact ? daysBetween(lastContact, today) : null
-    if (silentDays != null && silentDays < SILENCE_DAYS) continue
-
-    const meeting = upcoming.find((m) => m.id === link.meetingId)
-    if (!meeting) continue
-    const owed = personCommitments.filter((c) => c.owner === 'me').length
-
-    out.push({
-      kind: 'silent_before_meeting',
-      title: `${name} — פגישה ב-${shortDate(meeting.date)} אחרי שתיקה`,
-      body: [
-        silentDays ? `אין שום קשר ${silentDays} ימים` : 'אין קשר מתועד כלל',
-        `${personCommitments.length} התחייבויות פתוחות${owed > 0 ? ` (${owed} שלך)` : ''}`,
-        `פגישה: ${meeting.title}`,
-      ].join(' · '),
-      severity: owed > 0 ? 'urgent' : 'attention',
-      score: Math.min(1, 0.6 + personCommitments.length * 0.1 + (owed > 0 ? 0.2 : 0)),
-      personId: link.personId,
-      sources: [
-        { nodeId: nodeId('person', link.personId), kind: 'person', label: name },
-        { nodeId: nodeId('meeting', meeting.id), kind: 'meeting', label: meeting.title },
-        ...personCommitments.slice(0, 3).map((c) => ({
-          nodeId: nodeId('commitment', c.id),
-          kind: 'commitment',
-          label: c.content.slice(0, 60),
-        })),
-      ],
-      dedupeKey: `silent_before_meeting:${link.meetingId}:${link.personId}`,
-      ttlDays: Math.max(1, daysBetween(today, meeting.date) + 1),
-    })
-  }
-  return out
 }
 
 /** Someone who needs a 1:1 while something is still owed between you. */
@@ -349,182 +257,10 @@ async function detectCoolingWithOpenLoop(ctx: DetectorContext): Promise<HarnessI
   return out
 }
 
-/** Commitments nobody closed and nobody dismissed. */
-async function detectStaleCommitments(ctx: DetectorContext): Promise<DetectorOutput> {
-  const { db, today } = ctx
-  const cutoff = localDayStartIso(addDays(today, -STALE_COMMITMENT_DAYS + 1))
-  const rows = await db
-    .select({
-      id: commitments.id,
-      personId: commitments.personId,
-      senderName: commitments.senderName,
-      content: commitments.content,
-      owner: commitments.owner,
-      createdAt: commitments.createdAt,
-      dueInferred: commitments.dueInferred,
-      taskId: commitments.taskId,
-    })
-    .from(commitments)
-    .where(and(inArray(commitments.status, ['accepted']), lte(commitments.createdAt, cutoff)))
-    .orderBy(commitments.createdAt)
-    .limit(STALE_COMMITMENT_LIMIT)
-  const truncated = rows.length >= STALE_COMMITMENT_LIMIT
-  if (rows.length === 0) return { drafts: [] }
-
-  const personIds = [...new Set(rows.map((r) => r.personId).filter((id): id is string => !!id))]
-  const nameById = new Map(
-    personIds.length > 0
-      ? (await db.select({ id: people.id, name: people.name }).from(people).where(inArray(people.id, personIds))).map(
-          (p) => [p.id, p.name] as const,
-        )
-      : [],
-  )
-
-  const drafts: HarnessInsightDraft[] = rows
-    .filter((r) => !(r.personId && ctx.selfIds.has(r.personId)) && !isSelfPersonName(r.senderName))
-    .filter((r) => !(r.taskId == null && inDueWindow(r.dueInferred, today)))
-    .map((r) => {
-    const who = r.personId ? nameById.get(r.personId) ?? r.senderName : r.senderName
-    const ageDays = daysBetween(localDay(r.createdAt), today)
-    return {
-      kind: 'stale_commitment',
-      title: `התחייבות פתוחה ${ageDays} ימים${who ? ` · ${who}` : ''}`,
-      body: `${r.owner === 'me' ? 'אתה הבטחת' : 'הובטח לך'}: ${r.content.slice(0, 120)}`,
-      // Age alone is not urgency: a six-week-old errand is not an emergency. Until a commitment's world and
-      // due date decide this (harness-hardening, phase 2), an old commitment asks for attention and no more.
-      severity: 'attention' as InsightSeverity,
-      score: Math.min(1, 0.4 + ageDays / 100),
-      personId: r.personId,
-      sources: [
-        { nodeId: nodeId('commitment', r.id), kind: 'commitment', label: r.content.slice(0, 60) },
-        ...(r.personId && who ? [{ nodeId: nodeId('person', r.personId), kind: 'person', label: who }] : []),
-      ],
-      dedupeKey: `stale_commitment:${r.id}`,
-      ttlDays: 14,
-    }
-  })
-  return { drafts, truncated }
-}
-
-/** Spending well above the trailing average, read next to this month's meeting load. */
-async function detectSpendSpike(ctx: DetectorContext): Promise<HarnessInsightDraft[]> {
-  const { db, today } = ctx
-  const monthStart = `${today.slice(0, 7)}-01`
-  const trailingStart = addDays(monthStart, -90)
-
-  const rows = await db
-    .select({
-      amount: financeTransactions.amount,
-      category: financeTransactions.category,
-      transactionDate: financeTransactions.transactionDate,
-    })
-    .from(financeTransactions)
-    .where(and(eq(financeTransactions.direction, 'out'), gte(financeTransactions.transactionDate, trailingStart)))
-  if (rows.length === 0) return []
-
-  const thisMonth = rows.filter((r) => r.transactionDate >= monthStart)
-  const trailing = rows.filter((r) => r.transactionDate < monthStart)
-  if (thisMonth.length === 0 || trailing.length === 0) return []
-
-  const sum = (list: typeof rows) => list.reduce((acc, r) => acc + (Number(r.amount) || 0), 0)
-  const monthTotal = sum(thisMonth)
-  // Trailing window is 3 months, so a per-month baseline is a third of it.
-  const baseline = sum(trailing) / 3
-  if (baseline <= 0 || monthTotal < baseline * SPEND_SPIKE_RATIO) return []
-
-  const meetingCount = (
-    await db
-      .select({ id: meetings.id })
-      .from(meetings)
-      .where(and(gte(meetings.date, monthStart), lte(meetings.date, today)))
-  ).length
-
-  const pct = Math.round((monthTotal / baseline - 1) * 100)
-  return [
-    {
-      kind: 'spend_spike_vs_meetings',
-      title: `ההוצאות החודש גבוהות ב-${pct}% מהממוצע`,
-      body: `${Math.round(monthTotal).toLocaleString('he-IL')} ₪ מול ממוצע ${Math.round(
-        baseline,
-      ).toLocaleString('he-IL')} ₪ · ${meetingCount} פגישות החודש`,
-      severity: pct > 80 ? 'urgent' : ('attention' as InsightSeverity),
-      score: Math.min(1, 0.5 + pct / 200),
-      personId: null,
-      sources: [{ nodeId: `month:${today.slice(0, 7)}`, kind: 'financial_event', label: `הוצאות ${today.slice(0, 7)}` }],
-      dedupeKey: `spend_spike_vs_meetings:${today.slice(0, 7)}`,
-      ttlDays: 7,
-    },
-  ]
-}
-
-/** A one-message email thread that went nowhere, with that person on the calendar soon. */
-async function detectUnansweredThread(ctx: DetectorContext): Promise<DetectorOutput> {
-  const { db, today, horizon } = ctx
-  const upcoming = await db
-    .select({ id: meetings.id, title: meetings.title, date: meetings.date })
-    .from(meetings)
-    .where(and(gte(meetings.date, today), lte(meetings.date, horizon)))
-  if (upcoming.length === 0) return { drafts: [] }
-
-  const links = await db
-    .select({ meetingId: meetingPeople.meetingId, personId: meetingPeople.personId })
-    .from(meetingPeople)
-    .where(inArray(meetingPeople.meetingId, upcoming.map((m) => m.id)))
-  const personIds = [...new Set(links.map((l) => l.personId))].filter((id) => !ctx.selfIds.has(id))
-  if (personIds.length === 0) return { drafts: [] }
-
-  // The gate already holds mail 2–21 days old; this card wants single-message threads at least five days old.
-  const cutoff = addDays(today, -UNANSWERED_THREAD_DAYS)
-  const wanted = new Set(personIds)
-  const matching = ctx.replyNeed.threads
-    .filter((t) => wanted.has(t.personId) && t.messageCount <= 1 && localDay(t.date) <= cutoff)
-    .sort((a, b) => b.date.localeCompare(a.date))
-  const single = matching.slice(0, UNANSWERED_THREAD_LIMIT)
-  const truncated = ctx.replyNeed.truncated || matching.length > UNANSWERED_THREAD_LIMIT
-  if (single.length === 0) return { drafts: [], truncated }
-
-  const nameById = new Map(
-    (await db.select({ id: people.id, name: people.name }).from(people).where(inArray(people.id, personIds))).map(
-      (p) => [p.id, p.name] as const,
-    ),
-  )
-
-  const out: HarnessInsightDraft[] = []
-  for (const t of single) {
-    const name = nameById.get(t.personId)
-    if (!name) continue
-    const link = links.find((l) => l.personId === t.personId)
-    const meeting = upcoming.find((m) => m.id === link?.meetingId)
-    if (!meeting) continue
-    out.push({
-      kind: 'unanswered_thread',
-      title: `מייל ל${name} ללא המשך — פגישה ב-${shortDate(meeting.date)}`,
-      body: `"${t.subject.slice(0, 80)}" מ-${shortDate(t.date)} · אין תגובה בשרשור`,
-      severity: 'attention',
-      score: 0.55,
-      personId: t.personId,
-      sources: [
-        { nodeId: nodeId('person', t.personId), kind: 'person', label: name },
-        { nodeId: nodeId('email_thread', t.id), kind: 'email_thread', label: t.subject.slice(0, 60) },
-        { nodeId: nodeId('meeting', meeting.id), kind: 'meeting', label: meeting.title },
-      ],
-      dedupeKey: `unanswered_thread:${t.id}:${meeting.id}`,
-      ttlDays: Math.max(1, daysBetween(today, meeting.date) + 1),
-    })
-  }
-  return { drafts: out, truncated }
-}
-
 function inDueWindow(due: string | null, today: string): boolean {
   if (!due) return false
   const day = due.slice(0, 10)
   return day >= addDays(today, -DUE_WINDOW_DAYS) && day <= addDays(today, DUE_WINDOW_DAYS)
-}
-
-function minutesOf(hhmm: string): number | null {
-  const match = /^(\d{1,2}):(\d{2})/.exec(hhmm)
-  if (!match) return null
-  return Number(match[1]) * 60 + Number(match[2])
 }
 
 function closedVatPeriod(today: string): { year: number; period: number; day: number } | null {
@@ -534,90 +270,6 @@ function closedVatPeriod(today: string): { year: number; period: number; day: nu
   const current = Math.ceil(month / 2)
   if (current === 1) return { year: year - 1, period: 6, day }
   return { year, period: current - 1, day }
-}
-
-/** Meetings that ended in the last few days, had someone in the room, and produced nothing. */
-async function detectMeetingNoFollowthrough(ctx: DetectorContext): Promise<HarnessInsightDraft[]> {
-  const { db, today } = ctx
-  const start = addDays(today, -FOLLOWTHROUGH_DAYS)
-  const recent = await db
-    .select({ id: meetings.id, title: meetings.title, date: meetings.date, notes: meetings.notes })
-    .from(meetings)
-    .where(and(gte(meetings.date, start), lt(meetings.date, today)))
-  if (recent.length === 0) return []
-
-  const ids = recent.map((m) => m.id)
-  const [attendees, notes, taskRows] = await Promise.all([
-    db.select({ meetingId: meetingPeople.meetingId }).from(meetingPeople).where(inArray(meetingPeople.meetingId, ids)),
-    db.select({ meetingId: meetingNotes.meetingId }).from(meetingNotes).where(inArray(meetingNotes.meetingId, ids)),
-    db.select({ meetingId: tasks.meetingId }).from(tasks).where(inArray(tasks.meetingId, ids)),
-  ])
-  const attended = new Set(attendees.map((r) => r.meetingId))
-  const noted = new Set(notes.map((r) => r.meetingId).filter((id): id is string => !!id))
-  const tasked = new Set(taskRows.map((r) => r.meetingId).filter((id): id is string => !!id))
-  const bare = recent.filter((m) => attended.has(m.id) && !m.notes?.trim() && !noted.has(m.id) && !tasked.has(m.id))
-  if (bare.length === 0) return []
-
-  const title = bare.length === 1
-    ? `${bare[0].title} — בלי סיכום ובלי משימה`
-    : `${bare.length} פגישות מהימים האחרונים בלי סיכום ובלי משימה`
-  return [{
-    kind: 'meeting_no_followthrough',
-    title,
-    body: bare.slice(0, 3).map((m) => m.title).join(' · '),
-    severity: 'attention',
-    score: Math.min(1, 0.45 + bare.length * 0.1),
-    personId: null,
-    sources: bare.slice(0, 3).map((m) => ({ nodeId: nodeId('meeting', m.id), kind: 'meeting', label: m.title })),
-    materialKey: bare.map((m) => nodeId('meeting', m.id)),
-    dedupeKey: 'meeting_no_followthrough',
-    ttlDays: 3,
-  }]
-}
-
-/** Today or tomorrow is either double-booked or simply too full. */
-async function detectCalendarOverload(ctx: DetectorContext): Promise<HarnessInsightDraft[]> {
-  const { db, today } = ctx
-  const tomorrow = addDays(today, 1)
-  const rows = await db
-    .select({ id: meetings.id, title: meetings.title, date: meetings.date, time: meetings.time, endTime: meetings.endTime })
-    .from(meetings)
-    .where(and(gte(meetings.date, today), lte(meetings.date, tomorrow)))
-
-  for (const day of [today, tomorrow]) {
-    const timed = rows.flatMap((m) => {
-      if (m.date !== day || !m.endTime) return []
-      const start = minutesOf(m.time)
-      const end = minutesOf(m.endTime)
-      if (start == null || end == null || end <= start) return []
-      return [{ ...m, start, end }]
-    })
-    if (timed.length === 0) continue
-    let overlap = false
-    for (let i = 0; i < timed.length && !overlap; i++) {
-      for (let j = i + 1; j < timed.length; j++) {
-        if (timed[i].start < timed[j].end && timed[j].start < timed[i].end) {
-          overlap = true
-          break
-        }
-      }
-    }
-    const minutes = timed.reduce((sum, m) => sum + (m.end - m.start), 0)
-    if (!overlap && timed.length < OVERLOAD_MEETINGS && minutes < OVERLOAD_MINUTES) continue
-    const why = overlap ? 'יש חפיפה' : timed.length >= OVERLOAD_MEETINGS ? `${timed.length} פגישות` : `${Math.round(minutes / 60)} שעות פגישות`
-    return [{
-      kind: 'calendar_overload',
-      title: overlap ? `חפיפה ביומן ב-${shortDate(day)}` : `יום עמוס ב-${shortDate(day)}`,
-      body: `${why} · ${timed.map((m) => m.title).slice(0, 3).join(' · ')}`,
-      severity: overlap ? 'urgent' : 'attention',
-      score: overlap ? 0.85 : 0.6,
-      personId: null,
-      sources: [{ nodeId: `day:${day}`, kind: 'calendar_day', label: shortDate(day) }],
-      dedupeKey: `calendar_overload:${day}`,
-      ttlDays: Math.max(1, daysBetween(today, day) + 1),
-    }]
-  }
-  return []
 }
 
 /** Promises I made that have a date and were never turned into a task. */
@@ -662,7 +314,10 @@ async function detectProposedPile(ctx: DetectorContext): Promise<HarnessInsightD
     })
     .from(commitments)
     .where(and(eq(commitments.status, 'proposed'), lte(commitments.createdAt, cutoff)))
-  const pile = rows.filter((r) => !(r.owner === 'me' && r.taskId == null && inDueWindow(r.dueInferred, today)))
+  const pile = rows
+    .filter((r) => !(r.owner === 'me' && r.taskId == null && inDueWindow(r.dueInferred, today)))
+    // Already on the "meeting with no follow-through" card: one waiting item, one card.
+    .filter((r) => !ctx.followthrough.commitmentIds.has(r.id))
   if (pile.length < PROPOSED_PILE_MIN) return []
   return [{
     kind: 'proposed_commitment_pile',
@@ -767,49 +422,6 @@ async function detectUnpaidInvoice(ctx: DetectorContext): Promise<HarnessInsight
     sources: waiting.slice(0, 5).map((d) => ({ nodeId: `invoice:${d.id}`, kind: 'invoice', label: d.clientName || d.id })),
     materialKey: waiting.map((d) => `invoice:${d.id}`),
     dedupeKey: 'unpaid_invoice',
-    ttlDays: 14,
-  }]
-}
-
-/** Projects that moved recently, then stopped. */
-async function detectProjectGoneQuiet(ctx: DetectorContext): Promise<HarnessInsightDraft[]> {
-  const { db, today } = ctx
-  const recentCut = addDays(today, -PROJECT_QUIET_DAYS)
-  const oldCut = addDays(today, -PROJECT_LOOKBACK_DAYS)
-  const projectRows = await db.select({ id: projects.id, name: projects.name }).from(projects)
-  if (projectRows.length === 0) return []
-
-  const meetingRows = await db
-    .select({ projectId: meetings.projectId, date: meetings.date })
-    .from(meetings)
-    .where(and(gte(meetings.date, oldCut), not(isNull(meetings.projectId))))
-  const taskRows = await db
-    .select({ projectId: tasks.projectId, updatedAt: tasks.updatedAt })
-    .from(tasks)
-    .where(gte(tasks.updatedAt, localDayStartIso(oldCut)))
-
-  const quiet: { id: string; name: string }[] = []
-  for (const project of projectRows) {
-    const dates = [
-      ...meetingRows.filter((m) => m.projectId === project.id).map((m) => m.date),
-      ...taskRows.filter((t) => t.projectId === project.id).map((t) => localDay(t.updatedAt)),
-    ]
-    const hadPrior = dates.some((d) => d >= oldCut && d < recentCut)
-    const hadRecent = dates.some((d) => d >= recentCut)
-    if (hadPrior && !hadRecent) quiet.push(project)
-  }
-  if (quiet.length === 0) return []
-  const names = quiet.slice(0, 3).map((p) => p.name)
-  return [{
-    kind: 'project_gone_quiet',
-    title: quiet.length === 1 ? `${quiet[0].name} בלי תנועה` : `${quiet.length} פרויקטים בלי תנועה`,
-    body: names.join(' · '),
-    severity: 'attention',
-    score: 0.5,
-    personId: null,
-    sources: quiet.slice(0, 3).map((p) => ({ nodeId: nodeId('project', p.id), kind: 'project', label: p.name })),
-    materialKey: quiet.map((p) => nodeId('project', p.id)),
-    dedupeKey: 'project_gone_quiet',
     ttlDays: 14,
   }]
 }
@@ -1055,16 +667,39 @@ async function detectNotionWorldDisagreement(ctx: DetectorContext): Promise<Harn
   }]
 }
 
+const HEBREW_KIND_HINT = 'ראה הגדרות ← אבחון התובנות'
+
+/**
+ * A detector that keeps producing cards the owner never acts on. Nothing is demoted
+ * automatically: this card says so, and the owner decides in diagnostics.
+ */
+async function detectDetectorReview(ctx: DetectorContext): Promise<HarnessInsightDraft[]> {
+  const flagged = (await detectorStats(ctx.db, ctx.now)).filter((s) => s.suggestShadow)
+  if (flagged.length === 0) return []
+  return [{
+    kind: DETECTOR_REVIEW_KIND,
+    title: flagged.length === 1 ? 'סוג תובנה אחד כמעט לא מועיל לך' : `${flagged.length} סוגי תובנות כמעט לא מועילים לך`,
+    body: `${flagged.map((s) => `${s.kind}: ${s.acted} מתוך ${s.acted + s.dismissed + s.ignored}`).join(' · ')} · מומלץ להעביר למצב שקט. ${HEBREW_KIND_HINT}`,
+    severity: 'info',
+    score: 0.3,
+    personId: null,
+    sources: flagged.map((s) => ({ nodeId: `detector:${s.kind}`, kind: 'detector', label: s.kind })),
+    materialKey: flagged.map((s) => `detector:${s.kind}`),
+    dedupeKey: DETECTOR_REVIEW_KIND,
+    ttlDays: 7,
+  }]
+}
+
 const STRUCTURAL_DETECTORS: DetectorSpec[] = [
   { name: 'silent_before_meeting', kinds: ['silent_before_meeting'], needs: ['self'], run: detectSilentBeforeMeeting },
   { name: 'cooling_with_open_loop', kinds: ['cooling_with_open_loop'], needs: ['self'], run: detectCoolingWithOpenLoop },
   { name: 'stale_commitment', kinds: ['stale_commitment'], needs: ['self'], run: detectStaleCommitments },
   { name: 'spend_spike_vs_meetings', kinds: ['spend_spike_vs_meetings'], run: detectSpendSpike },
-  { name: 'unanswered_thread', kinds: ['unanswered_thread'], needs: ['self', 'replyNeed'], run: detectUnansweredThread },
-  { name: 'meeting_no_followthrough', kinds: ['meeting_no_followthrough'], run: detectMeetingNoFollowthrough },
+  { name: 'unanswered_thread', kinds: ['unanswered_thread'], needs: ['self'], run: detectUnansweredThread },
+  { name: 'meeting_no_followthrough', kinds: ['meeting_no_followthrough'], needs: ['followthrough'], run: async (ctx) => detectMeetingNoFollowthrough(ctx.followthrough) },
   { name: 'calendar_overload', kinds: ['calendar_overload'], run: detectCalendarOverload },
   { name: 'commitment_due_no_task', kinds: ['commitment_due_no_task'], run: detectCommitmentDueNoTask },
-  { name: 'proposed_commitment_pile', kinds: ['proposed_commitment_pile'], run: detectProposedPile },
+  { name: 'proposed_commitment_pile', kinds: ['proposed_commitment_pile'], needs: ['followthrough'], run: detectProposedPile },
   { name: 'unpaid_invoice', kinds: ['unpaid_invoice'], run: detectUnpaidInvoice },
   { name: 'project_gone_quiet', kinds: ['project_gone_quiet'], run: detectProjectGoneQuiet },
   { name: 'reply_backlog', kinds: ['reply_backlog'], needs: ['self', 'replyNeed'], run: detectReplyBacklog },
@@ -1072,6 +707,7 @@ const STRUCTURAL_DETECTORS: DetectorSpec[] = [
   { name: 'priority_neglected', kinds: ['priority_neglected'], run: detectPriorityNeglected },
   { name: 'project_world_conflict', kinds: ['project_world_conflict'], run: detectProjectWorldConflict },
   { name: 'notion_world_disagreement', kinds: ['notion_world_disagreement'], run: detectNotionWorldDisagreement },
+  { name: 'detector_review', kinds: [DETECTOR_REVIEW_KIND], run: detectDetectorReview },
 ]
 
 const BEHAVIORAL_DETECTOR_KINDS = BEHAVIORAL_INSIGHT_KINDS.filter((k) => k !== NARRATIVE_KIND)
@@ -1216,7 +852,22 @@ export async function runDetectorsDetailed(
     console.warn('[harness-reasoner] owner lookup failed:', err)
     failedDependencies.set('self', errorText(err))
   }
-  const ctx: DetectorContext = { db, today, horizon: addDays(today, LOOKAHEAD_DAYS), now, replyNeed, selfIds }
+  let followthrough: Followthrough = { meetings: [], commitmentIds: new Set() }
+  try {
+    followthrough = await loadFollowthrough(db, today)
+  } catch (err) {
+    console.warn('[harness-reasoner] follow-through load failed:', err)
+    failedDependencies.set('followthrough', errorText(err))
+  }
+  // A failed mute lookup must not un-mute anything: without it the person detectors do not run.
+  let mutes = new Set<string>()
+  try {
+    mutes = await loadMuteSet(db)
+  } catch (err) {
+    console.warn('[harness-reasoner] mute lookup failed:', err)
+    failedDependencies.set('self', errorText(err))
+  }
+  const ctx: DetectorContext = { db, today, horizon: addDays(today, LOOKAHEAD_DAYS), now, replyNeed, selfIds, mutes, followthrough }
 
   const specs: DetectorSpec[] = [
     ...STRUCTURAL_DETECTORS,
@@ -1254,7 +905,11 @@ export async function runDetectorsDetailed(
     for (const kind of spec.kinds) kindStatus.set(kind, { ok: record.status === 'ok', truncated: !!record.truncated })
   })
   // The owner is never the subject of a person card.
-  const drafts = results.flatMap((r) => r.drafts).filter((d) => !(d.personId && selfIds.has(d.personId)))
+  // …and a muted pair produces no card, whichever detector raised it.
+  const drafts = results
+    .flatMap((r) => r.drafts)
+    .filter((d) => !(d.personId && selfIds.has(d.personId)))
+    .filter((d) => !(d.personId && isMuted(mutes, d.kind, nodeId('person', d.personId))))
   return { drafts, records: results.map((r) => r.record), kindStatus }
 }
 
@@ -1501,10 +1156,18 @@ export async function reasonAndPersist(db: Db, now = new Date(), options: Reason
     const migrating = await lifecycleMigrationPending(db)
     if (migrating) await seedLifecycleFields(db)
 
+    // A task closed anywhere closes its commitment before the detectors look.
+    await reconcileCommitmentsWithTasks(db, now).catch((err) => console.warn('[harness-reasoner] commitment reconcile failed', err))
+    const overrides = await readDetectorModeOverrides(db)
+    const modeOf = (kind: string): DetectorMode => effectiveMode(overrides, kind)
+
     const stats = await insightKindStats(db, now)
     const detected = await runDetectorsDetailed(db, now, options.narrativeWriter)
     records = detected.records
-    const drafts = applyDowngrades(detected.drafts, stats).map(normalizeDraft)
+    // A kind the owner switched off produces nothing; its open cards then clear like any other.
+    const drafts = applyDowngrades(detected.drafts, stats)
+      .filter((d) => modeOf(d.kind) !== 'off')
+      .map(normalizeDraft)
 
     const rows = await loadLifecycleRows(db, drafts.map((d) => d.dedupeKey))
     const actions = planLifecycle(rows, drafts, detected.kindStatus, now, await legacyClosedAtForDrafts(db, drafts))
@@ -1515,7 +1178,7 @@ export async function reasonAndPersist(db: Db, now = new Date(), options: Reason
     for (const action of actions) {
       if (!leavesOpen(action)) continue
       const cfg = kindConfig(action.draft.kind)
-      if (!cfg.phrase || cfg.mode !== 'live') continue
+      if (!cfg.phrase || modeOf(action.draft.kind) !== 'live') continue
       const stored = action.type === 'insert' ? null : action.row
       const unchanged = !!stored?.factsHash && stored.factsHash === lifecycleFactsHash(action.draft)
       if (unchanged && options.phraseChangedOnly && stored) text.set(action.draft.dedupeKey, { title: stored.title, body: stored.body })
@@ -1524,7 +1187,12 @@ export async function reasonAndPersist(db: Db, now = new Date(), options: Reason
     const phrased = await phraseInsights(toPhrase, options.phraser)
     for (const d of phrased.insights) text.set(d.dedupeKey, { title: d.title, body: d.body })
 
-    const counts = await applyLifecycle(db, actions, { now, text, silent: migrating })
+    const counts = await applyLifecycle(db, actions, {
+      now,
+      text,
+      silent: migrating,
+      modeOf: (kind) => (modeOf(kind) === 'shadow' ? 'shadow' : 'live'),
+    })
     if (migrating) await markLifecycleMigrated(db, now)
 
     const hiddenByCuts = await countHiddenByCuts(db, now)
@@ -1630,6 +1298,8 @@ export interface StoredInsight {
   newItemIds: string[]
   firstSeenAt: string | null
   pushAttempts: number
+  /** Commitments the card is about: "טיפלתי" can close them too. */
+  commitmentCount: number
 }
 
 const SEVERITY_RANK: Record<string, number> = { info: 0, attention: 1, urgent: 2 }
@@ -1716,6 +1386,7 @@ export async function listOpenInsights(
         newItemIds: closed && closed.length > 0 ? (parseIdList(r.materialKey) ?? []).filter((id) => !closedSet.has(id)) : [],
         firstSeenAt: r.firstSeenAt,
         pushAttempts: r.pushAttempts ?? 0,
+        commitmentCount: (parseIdList(r.materialKey) ?? []).filter((id) => id.startsWith('commitment:')).length,
       }
     })
 }
@@ -1795,4 +1466,25 @@ export function selectInsightsToPush<T extends { severity: string; kind: string;
 /** Hebrew lines for the morning brief. */
 export function formatInsightLines(insights: Pick<StoredInsight, 'severity' | 'title' | 'body'>[]): string[] {
   return insights.map((i) => `${i.severity === 'urgent' ? '❗' : '•'} ${i.title} — ${i.body}`)
+}
+
+export interface ShadowInsight {
+  id: string
+  kind: string
+  title: string
+  body: string
+  severity: string
+  status: string
+  lastFiredAt: string | null
+}
+
+/** What the shadow detectors would have shown, for the owner to judge before switching one on. */
+export async function listShadowInsights(db: Db, days = 14, now = new Date()): Promise<ShadowInsight[]> {
+  const since = new Date(now.getTime() - days * 86400000).toISOString()
+  const rows = await db.select().from(harnessInsights).where(eq(harnessInsights.mode, 'shadow'))
+  return rows
+    .filter((r) => (r.lastFiredAt ?? r.generatedAt) >= since)
+    .sort((a, b) => (b.lastFiredAt ?? b.generatedAt).localeCompare(a.lastFiredAt ?? a.generatedAt))
+    .slice(0, 100)
+    .map((r) => ({ id: r.id, kind: r.kind, title: r.title, body: r.body, severity: r.severity, status: r.status, lastFiredAt: r.lastFiredAt ?? r.generatedAt }))
 }

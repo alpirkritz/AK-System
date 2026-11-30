@@ -12,7 +12,7 @@ export type ReplyNeed = 'needs_reply' | 'fyi' | 'chatter'
 /** Same automated-sender pattern as calendar participant filtering. */
 const BOT_FROM = /meetingbot|teams@teams\.|noreply|no-reply|calendar\.google|zoom\.us|resource\.calendar/i
 const FYI_TEXT = /fyi|לידיעה|לעיונך|לעיון|newsletter|unsubscribe/i
-const ASK_TEXT = /[?？]|תוכל|אפשר|אשמח|\bplease\b/i
+export const ASK_TEXT = /[?？]|תוכל|אפשר|אשמח|\bplease\b/i
 
 const LABELS = new Set<ReplyNeed>(['needs_reply', 'fyi', 'chatter'])
 

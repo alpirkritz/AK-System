@@ -22,7 +22,8 @@ import {
   vatEntries,
   whatsappDmMessages,
 } from '@ak-system/database'
-import { getTestDb, resetDb } from '../test-utils'
+import { createTestCaller, getTestDb, resetDb } from '../test-utils'
+import { addMute, detectorStats, listMutes, repointMutes } from './harness-feedback'
 import {
   dismissInsight,
   listOpenInsights,
@@ -529,11 +530,13 @@ describe('migration of rows written before the lifecycle', () => {
       old('h_dismissed', 'dismissed', 'proposed_commitment_pile', 'proposed_commitment_pile'),
     ])
 
-    const first = await reasonAndPersist(db, QUIET_NOW)
-    expect(first.reopened).toBe(1)
-    const [reopened] = await db.select().from(harnessInsights).where(eq(harnessInsights.id, 'h_retired'))
-    expect(reopened).toMatchObject({ status: 'open', episode: 2 })
-    expect(reopened.notifiedAt).toBe(QUIET_NOW.toISOString()) // already "notified": the migration pushes nothing
+    await reasonAndPersist(db, QUIET_NOW)
+    // The commitment's card is now keyed by the person; the old per-commitment row stays retired.
+    const [card] = await db.select().from(harnessInsights).where(eq(harnessInsights.dedupeKey, 'stale_commitment:p1'))
+    expect(card.status).toBe('open')
+    expect(card.notifiedAt).toBe(QUIET_NOW.toISOString()) // already "notified": the migration pushes nothing
+    const [oldRow] = await db.select().from(harnessInsights).where(eq(harnessInsights.id, 'h_retired'))
+    expect(oldRow.status).toBe('retired')
 
     const [dismissed] = await db.select().from(harnessInsights).where(eq(harnessInsights.id, 'h_dismissed'))
     expect(dismissed).toMatchObject({ status: 'dismissed', closedBy: 'owner', closedReason: 'not_relevant', closedMaterialKey: null })
@@ -620,6 +623,7 @@ describe('one clock', () => {
       { id: 'm_a', title: 'א', date: '2026-12-01', time: '10:00', endTime: '11:00', createdAt: NOW_ISO, updatedAt: NOW_ISO },
       { id: 'm_b', title: 'ב', date: '2026-12-01', time: '10:30', endTime: '11:30', createdAt: NOW_ISO, updatedAt: NOW_ISO },
     ])
+    await db.insert(meetingPeople).values([{ meetingId: 'm_a', personId: 'p1' }, { meetingId: 'm_b', personId: 'p1' }])
     // 22:30Z on 30 November is 00:30 on 1 December in Israel.
     const drafts = await runDetectors(db, new Date('2026-11-30T22:30:00Z'))
     const overlap = drafts.find((d) => d.kind === 'calendar_overload')
@@ -653,24 +657,192 @@ describe('personSignals serves live rows only', () => {
   })
 })
 
-describe('a truncated detector says "at least"', () => {
+describe('the per-person stale card and old per-commitment dismissals', () => {
   beforeEach(async () => {
     await resetAll()
     await seedPerson()
   })
 
-  it('marks stale_commitment as truncated at its limit, so absence from the list retires nothing', async () => {
-    const db = getTestDb()
+  const seedOld = async (id: string) => {
     const createdAt = new Date(QUIET_NOW.getTime() - 40 * 86_400_000).toISOString()
-    await db.insert(commitments).values(
-      Array.from({ length: 21 }, (_, i) => ({
-        id: `c${i}`, personId: 'p1', owner: 'me' as const, content: `התחייבות ${i}`, source: 'whatsapp_dm',
-        status: 'accepted', createdAt, updatedAt: createdAt,
-      })),
-    )
+    await getTestDb().insert(commitments).values({
+      id, personId: 'p1', owner: 'me', content: `התחייבות ${id}`, source: 'whatsapp_dm', status: 'accepted', createdAt, updatedAt: createdAt,
+    })
+  }
+  const closeOldCard = async (commitmentId: string) => {
+    const at = new Date(QUIET_NOW.getTime() - 60 * 86_400_000).toISOString()
+    await getTestDb().insert(harnessInsights).values({
+      id: `old_${commitmentId}`, kind: 'stale_commitment', title: 'ישן', body: 'ב', severity: 'attention', score: 0.5, personId: 'p1',
+      status: 'dismissed', closedBy: 'owner', closedReason: 'not_relevant', resolvedAt: at, dedupeKey: `stale_commitment:${commitmentId}`,
+      generatedAt: at, createdAt: at, updatedAt: at,
+    })
+  }
+
+  it('stays closed when the owner already dismissed every commitment on it', async () => {
+    const db = getTestDb()
+    await seedOld('c1')
+    await seedOld('c2')
+    await closeOldCard('c1')
+    await closeOldCard('c2')
+    await reasonAndPersist(db, QUIET_NOW)
+    const [card] = await db.select().from(harnessInsights).where(eq(harnessInsights.dedupeKey, 'stale_commitment:p1'))
+    expect(card.status).toBe('dismissed')
+    expect(await listOpenInsights(db, { now: QUIET_NOW })).toHaveLength(0)
+  })
+
+  it('opens when there is a commitment the owner never saw, and marks it as the new one', async () => {
+    const db = getTestDb()
+    await seedOld('c1')
+    await seedOld('c2')
+    await closeOldCard('c1')
+    await reasonAndPersist(db, QUIET_NOW)
+    const [open] = await listOpenInsights(db, { now: QUIET_NOW })
+    expect(open.kind).toBe('stale_commitment')
+    expect(open.newItemIds).toEqual(['commitment:c2'])
+    expect(open.commitmentCount).toBe(2)
+  })
+})
+
+describe('feedback: mutes, modes, done', () => {
+  beforeEach(async () => {
+    await resetAll()
+    await seedPerson()
+  })
+
+  const seedStale = async (id = 'c1') => {
+    const createdAt = new Date(QUIET_NOW.getTime() - 40 * 86_400_000).toISOString()
+    await getTestDb().insert(commitments).values({
+      id, personId: 'p1', owner: 'me', content: 'לשלוח הצעת מחיר', source: 'whatsapp_dm', status: 'accepted', createdAt, updatedAt: createdAt,
+    })
+  }
+
+  it('"טיפלתי" closes the commitments the card is about as done, unless asked not to', async () => {
+    const caller = await createTestCaller()
+    const db = getTestDb()
+    await seedStale('c1')
+    await seedStale('c2')
+    await reasonAndPersist(db, QUIET_NOW)
+    const [card] = await listOpenInsights(db, { now: QUIET_NOW })
+    const result = await caller.harness.markActed({ id: card.id })
+    expect(result.commitmentsClosed).toBe(2)
+    expect((await db.select().from(commitments)).every((c) => c.status === 'done' && !!c.doneAt)).toBe(true)
+    // The condition is gone, so the next runs do not bring the card back.
+    await reasonAndPersist(db, new Date(QUIET_NOW.getTime() + 3600000))
+    expect(await listOpenInsights(db, { now: QUIET_NOW })).toHaveLength(0)
+  })
+
+  it('"טיפלתי" with closeUnderlying off leaves the commitments open', async () => {
+    const caller = await createTestCaller()
+    const db = getTestDb()
+    await seedStale()
+    await reasonAndPersist(db, QUIET_NOW)
+    const [card] = await listOpenInsights(db, { now: QUIET_NOW })
+    expect((await caller.harness.markActed({ id: card.id, closeUnderlying: false })).commitmentsClosed).toBe(0)
+    expect((await db.select().from(commitments))[0].status).toBe('accepted')
+  })
+
+  it('commitments.complete marks done and takes the commitment off its card', async () => {
+    const caller = await createTestCaller()
+    const db = getTestDb()
+    await seedStale()
+    await reasonAndPersist(db, QUIET_NOW)
+    expect(await caller.commitments.complete({ id: 'c1' })).toEqual({ completed: true })
+    expect(await caller.commitments.complete({ id: 'c1' })).toEqual({ completed: false })
+    const [row] = await db.select().from(harnessInsights)
+    expect(row).toMatchObject({ status: 'retired', closedBy: 'system', closedReason: 'source_closed' })
+  })
+
+  it('"never about this person" mutes the kind for the person only, and can be undone', async () => {
+    const caller = await createTestCaller()
+    const db = getTestDb()
+    await seedPerson('p2', 'יוסי')
+    await seedStale('c1')
+    await db.insert(commitments).values({
+      id: 'c_other', personId: 'p2', owner: 'me', content: 'אחר', source: 'whatsapp_dm', status: 'accepted',
+      createdAt: new Date(QUIET_NOW.getTime() - 40 * 86_400_000).toISOString(), updatedAt: NOW_ISO,
+    })
+    // The router reads with the real clock, so this run does too.
+    await reasonAndPersist(db)
+    const cards = await caller.harness.insights({ limit: 20 })
+    const dana = cards.find((c) => c.personId === 'p1')
+    expect(dana?.muteLabel).toBe('דנה')
+    expect((await caller.harness.dismissInsight({ id: dana!.id, muteEntity: true })).muted).toBe('דנה')
+
+    // Far past any cooldown: without the mute the card would be back.
+    const later = new Date(Date.now() + 60 * 86_400_000)
+    await db.insert(commitments).values({
+      id: 'c_new', personId: 'p1', owner: 'me', content: 'חדש', source: 'whatsapp_dm', status: 'accepted',
+      createdAt: QUIET_NOW.toISOString(), updatedAt: QUIET_NOW.toISOString(),
+    })
+    const run = await runDetectorsDetailed(db, later)
+    expect(run.drafts.filter((d) => d.kind === 'stale_commitment').map((d) => d.personId)).toEqual(['p2'])
+
+    const [mute] = await caller.harness.mutes()
+    expect(mute).toMatchObject({ kind: 'stale_commitment', entityNodeId: 'person:p1', label: 'דנה' })
+    await caller.harness.removeMute({ id: mute.id })
+    const after = await runDetectorsDetailed(db, later)
+    expect(after.drafts.filter((d) => d.kind === 'stale_commitment').map((d) => d.personId).sort()).toEqual(['p1', 'p2'])
+  })
+
+  it('a mute follows the person through a merge', async () => {
+    const db = getTestDb()
+    await seedPerson('p2', 'דנה לוי')
+    await addMute(db, 'stale_commitment', 'person:p1')
+    await repointMutes(db, 'p1', 'p2')
+    expect((await listMutes(db)).map((m) => m.entityNodeId)).toEqual(['person:p2'])
+  })
+
+  it('switching a kind to shadow hides its cards at once; live shows them; off closes them', async () => {
+    const caller = await createTestCaller()
+    const db = getTestDb()
+    const T0 = new Date() // the router reads with the real clock
+    await seedStale()
+    await reasonAndPersist(db, T0)
+    expect(await listOpenInsights(db, { now: T0 })).toHaveLength(1)
+
+    await caller.harness.setDetectorMode({ kind: 'stale_commitment', mode: 'shadow' })
+    expect(await listOpenInsights(db, { now: T0 })).toHaveLength(0)
+    expect((await caller.harness.shadowInsights()).map((c) => c.kind)).toEqual(['stale_commitment'])
+    // The mode holds across runs: the card keeps refreshing, unseen.
+    await reasonAndPersist(db, new Date(T0.getTime() + 3600000))
+    expect(await listOpenInsights(db, { now: T0 })).toHaveLength(0)
+
+    await caller.harness.setDetectorMode({ kind: 'stale_commitment', mode: 'live' })
+    expect(await listOpenInsights(db, { now: T0 })).toHaveLength(1)
+
+    await caller.harness.setDetectorMode({ kind: 'stale_commitment', mode: 'off' })
+    expect((await db.select().from(harnessInsights))[0].status).toBe('retired')
+    await reasonAndPersist(db, new Date(T0.getTime() + 7200000))
+    expect((await db.select().from(harnessInsights))[0].status).toBe('retired')
+    await expect(caller.harness.setDetectorMode({ kind: 'nope', mode: 'off' })).rejects.toThrow()
+  })
+
+  it('counts what the owner did with each kind, and flags one that is almost never useful', async () => {
+    const db = getTestDb()
+    const at = (hoursAgo: number) => new Date(QUIET_NOW.getTime() - hoursAgo * 3600000).toISOString()
+    const row = (i: number, extra: Partial<typeof harnessInsights.$inferInsert>) => ({
+      id: `s${i}`, kind: 'cooling_with_open_loop', title: 't', body: 'b', severity: 'attention', score: 0.5, personId: null,
+      dedupeKey: `k${i}`, generatedAt: at(200), createdAt: at(200), updatedAt: at(200), firstShownAt: at(150), ...extra,
+    })
+    await db.insert(harnessInsights).values([
+      row(1, { status: 'acted', closedBy: 'owner', resolvedAt: at(100) }),
+      ...Array.from({ length: 10 }, (_, i) => row(10 + i, { status: 'dismissed', closedBy: 'owner', resolvedAt: at(100) })),
+      // Shown, left for more than 48 hours, then closed by the system: ignored.
+      ...Array.from({ length: 5 }, (_, i) => row(30 + i, { status: 'retired', closedBy: 'system', resolvedAt: at(50) })),
+      // Closed by the system an hour after it was shown: not held against the detector.
+      row(50, { status: 'retired', closedBy: 'system', resolvedAt: at(149) }),
+      // Never shown: not counted at all.
+      row(51, { status: 'retired', closedBy: 'system', resolvedAt: at(50), firstShownAt: null }),
+    ])
+    const stat = (await detectorStats(db, QUIET_NOW)).find((s) => s.kind === 'cooling_with_open_loop')
+    expect(stat).toMatchObject({ shown: 17, acted: 1, dismissed: 10, ignored: 5, suggestShadow: true })
+    expect(stat?.usefulRate).toBeCloseTo(1 / 16)
+
+    // The harness says so with one maintenance card; it changes nothing by itself.
     const run = await runDetectorsDetailed(db, QUIET_NOW)
-    expect(run.records.find((r) => r.name === 'stale_commitment')).toMatchObject({ status: 'ok', truncated: true, raw: 20 })
-    expect(run.kindStatus.get('stale_commitment')).toEqual({ ok: true, truncated: true })
+    const notice = run.drafts.find((d) => d.kind === 'harness_detector_review')
+    expect(notice?.body).toContain('cooling_with_open_loop')
+    expect((await detectorStats(db, QUIET_NOW)).find((s) => s.kind === 'cooling_with_open_loop')?.mode).toBe('live')
   })
 })
 

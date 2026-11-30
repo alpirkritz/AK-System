@@ -126,10 +126,22 @@ describe('planLifecycle — a draft fires', () => {
 
   it('a new row inherits a recent owner close of its old key', () => {
     const d = draft({ kind: 'priority_neglected', dedupeKey: 'priority_neglected:pr1', materialKey: ['2026-W49'] })
-    const recent = planLifecycle([], [d], ok([]), NOW, new Map([['priority_neglected:pr1', daysAgo(5)]]))
+    const recent = planLifecycle([], [d], ok([]), NOW, new Map([['priority_neglected:pr1', { closedAt: daysAgo(5) }]]))
     expect(recent[0]).toMatchObject({ type: 'insert', closed: { resolvedAt: daysAgo(5) } })
-    const old = planLifecycle([], [d], ok([]), NOW, new Map([['priority_neglected:pr1', daysAgo(30)]]))
-    expect(old[0]).toEqual({ type: 'insert', draft: d })
+    const old = planLifecycle([], [d], ok([]), NOW, new Map([['priority_neglected:pr1', { closedAt: daysAgo(30) }]]))
+    expect(old[0]).toMatchObject({ type: 'insert', draft: d })
+    expect((old[0] as { closed?: unknown }).closed).toBeUndefined()
+  })
+
+  it('a per-person card inherits the commitments the owner closed one by one', () => {
+    const d = draft({ dedupeKey: 'stale_commitment:p1', materialKey: ['commitment:c1', 'commitment:c2'] })
+    // Both were closed long ago: nothing new, so the new card starts closed whatever the date.
+    const same = planLifecycle([], [d], ok([]), NOW, new Map([['stale_commitment:p1', { closedAt: daysAgo(90), closedIds: ['commitment:c1', 'commitment:c2'] }]]))
+    expect(same[0]).toMatchObject({ type: 'insert', closed: { resolvedAt: daysAgo(90) }, closedMaterialKey: ['commitment:c1', 'commitment:c2'] })
+    // One of them is new since: the card opens, and remembers what was already closed.
+    const withNew = planLifecycle([], [d], ok([]), NOW, new Map([['stale_commitment:p1', { closedAt: daysAgo(90), closedIds: ['commitment:c1'] }]]))
+    expect(withNew[0]).toMatchObject({ type: 'insert', closedMaterialKey: ['commitment:c1'] })
+    expect((withNew[0] as { closed?: unknown }).closed).toBeUndefined()
   })
 })
 

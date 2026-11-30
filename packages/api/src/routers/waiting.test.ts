@@ -24,7 +24,7 @@ describe('waiting.complete', () => {
     const [t] = await db.select().from(tasks).where(eq(tasks.id, 't_w'))
     expect(t).toMatchObject({ status: 'done', done: true })
     const [c] = await db.select().from(commitments).where(eq(commitments.id, 'c_w'))
-    expect(c!.status).toBe('dismissed')
+    expect(c!.status).toBe('done') // delivered, not "never a commitment"
     const left = await caller.waiting.list()
     expect(Object.values(left).flat()).toHaveLength(0)
   })

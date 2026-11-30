@@ -16,6 +16,8 @@ export interface LinkedActionItem {
   taskId?: string
   commitmentId?: string
   dismissed?: boolean
+  /** The commitment made from this item was delivered. */
+  done?: boolean
   [key: string]: unknown
 }
 
@@ -64,6 +66,9 @@ function applyCommitmentState(
   if (c.taskId) item.taskId = c.taskId
   if (c.status === 'dismissed' && !item.taskId) item.dismissed = true
   else delete item.dismissed
+  // Delivered is not dismissed: the item stays on the meeting, marked as done.
+  if (c.status === 'done') item.done = true
+  else delete item.done
   return JSON.stringify(item) !== before
 }
 
@@ -112,7 +117,7 @@ export async function linkAnalysisItems(
     }
     linked++
     // A task created on the meeting side closes the proposal.
-    if (item.taskId && !c.taskId && c.status !== 'dismissed') {
+    if (item.taskId && !c.taskId && c.status !== 'dismissed' && c.status !== 'done') {
       await db
         .update(commitments)
         .set({ status: 'accepted', taskId: item.taskId, updatedAt: now })

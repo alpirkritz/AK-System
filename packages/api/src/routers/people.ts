@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { repointMutes } from '../services/harness-feedback'
 import { TRPCError } from '@trpc/server'
 import { router, protectedProcedure } from '../trpc'
 import {
@@ -562,6 +563,8 @@ export const peopleRouter = router({
       await moveEntityMemoryLinks(ctx.db, 'person', input.fromId, input.toId)
 
       // Remove the source person (cascades remove its now-duplicate links)
+      // Harness mutes follow the person who stays (harness-hardening).
+      await repointMutes(ctx.db, input.fromId, input.toId)
       await ctx.db.delete(people).where(eq(people.id, input.fromId))
       return { ok: true }
     }),

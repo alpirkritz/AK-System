@@ -16,6 +16,7 @@ import {
   dismissInsight,
   insightKindStats,
   listOpenInsights,
+  listShadowInsights,
   markInsightActed,
   markInsightsShown,
   reasonAndPersist,
@@ -23,6 +24,9 @@ import {
   type InsightActionResult,
 } from '../services/harness-reasoner'
 import { readHarnessStamps } from '../services/harness-stamps'
+import { completeCommitmentsOfInsight } from '../services/commitment-complete'
+import { detectorStats, listMutes, muteInsightEntity, muteTargetOf, removeMute, setDetectorMode } from '../services/harness-feedback'
+import { KIND_REGISTRY } from '../services/harness-registry'
 import { projectContext, topicContext } from '../services/harness-entity-context'
 import { resolveNamedEntities } from '../services/memory-relevance'
 import { backfillAnalysisTags } from '../services/behavioral-backfill'
@@ -92,7 +96,8 @@ export const harnessRouter = router({
       const insights = await listOpenInsights(ctx.db, { limit: input?.limit ?? 20, severity: input?.severity, tier: input?.tier })
       // The widget is the owner looking at the cards: this is when "shown" starts counting.
       await markInsightsShown(ctx.db, insights.map((i) => i.id)).catch(() => undefined)
-      return insights
+      // Who the card can be muted for ("never show this about X"); null when it has no single subject.
+      return insights.map((i) => ({ ...i, muteLabel: muteTargetOf(i)?.label || null }))
     }),
 
   /** Is the harness itself healthy? `clear` means it ran recently and found nothing; `stale` and `degraded` mean do not trust the silence. */
@@ -100,6 +105,32 @@ export const harnessRouter = router({
     const openCount = (await listOpenInsights(ctx.db, { limit: 200 })).length
     return { ...(await harnessRunState(ctx.db, openCount)), openCount }
   }),
+
+  /** Per insight kind: is it earning its place? Tier, mode, what was shown and what the owner did with it. */
+  detectorStats: protectedProcedure.query(({ ctx }) => detectorStats(ctx.db)),
+
+  /** Switch one kind between live, shadow (runs, never shown) and off. */
+  setDetectorMode: protectedProcedure
+    .input(z.object({ kind: z.string().min(1), mode: z.enum(['live', 'shadow', 'off']) }))
+    .mutation(async ({ ctx, input }) => {
+      if (!(input.kind in KIND_REGISTRY)) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Unknown insight kind' })
+      await setDetectorMode(ctx.db, input.kind, input.mode)
+      return { ok: true as const }
+    }),
+
+  /** Cards the shadow detectors produced recently: what going live would look like. */
+  shadowInsights: protectedProcedure
+    .input(z.object({ days: z.number().int().min(1).max(60).default(14) }).optional())
+    .query(({ ctx, input }) => listShadowInsights(ctx.db, input?.days ?? 14)),
+
+  mutes: protectedProcedure.query(({ ctx }) => listMutes(ctx.db)),
+
+  removeMute: protectedProcedure
+    .input(z.object({ id: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      if (!(await removeMute(ctx.db, input.id))) throw new TRPCError({ code: 'NOT_FOUND', message: 'Mute not found' })
+      return { ok: true as const }
+    }),
 
   /** The run ledger, newest first. */
   runs: protectedProcedure
@@ -170,15 +201,26 @@ export const harnessRouter = router({
       }
     }),
 
-  /** "טיפלתי" — the positive half of the feedback signal (spec: agent-episodes). */
+  /** "טיפלתי". By default the commitments the card is about are closed as done with it. */
   markActed: protectedProcedure
-    .input(z.object({ id: z.string().min(1) }))
-    .mutation(async ({ ctx, input }) => assertInsightAction(await markInsightActed(ctx.db, input.id))),
+    .input(z.object({ id: z.string().min(1), closeUnderlying: z.boolean().default(true) }))
+    .mutation(async ({ ctx, input }) => {
+      const result = assertInsightAction(await markInsightActed(ctx.db, input.id))
+      const commitmentsClosed = input.closeUnderlying ? await completeCommitmentsOfInsight(ctx.db, input.id) : 0
+      return { ...result, commitmentsClosed }
+    }),
 
-  /** `wrong` = the card stated something untrue: it never returns for the same items. */
+  /**
+   * `wrong` = the card stated something untrue: it never returns for the same items.
+   * `muteEntity` = never show this kind about this person / project again.
+   */
   dismissInsight: protectedProcedure
-    .input(z.object({ id: z.string().min(1), reason: z.enum(['wrong', 'not_relevant']).default('not_relevant') }))
-    .mutation(async ({ ctx, input }) => assertInsightAction(await dismissInsight(ctx.db, input.id, input.reason))),
+    .input(z.object({ id: z.string().min(1), reason: z.enum(['wrong', 'not_relevant']).default('not_relevant'), muteEntity: z.boolean().default(false) }))
+    .mutation(async ({ ctx, input }) => {
+      const result = assertInsightAction(await dismissInsight(ctx.db, input.id, input.reason))
+      const muted = input.muteEntity ? await muteInsightEntity(ctx.db, input.id) : null
+      return { ...result, muted: muted?.label ?? null }
+    }),
 
   /** "לא עכשיו" — not a verdict on the card; it sleeps and wakes early if it turns urgent. */
   snoozeInsight: protectedProcedure

@@ -161,7 +161,7 @@ async function main() {
   // Start with no lifecycle history: the replay shows what the new rules would have produced.
   await db.delete(harnessInsights)
   await db.delete(harnessRuns)
-  await db.update(userSettings).set({ harnessLifecycleMigratedAt: new Date(startMs).toISOString() }).where(eq(userSettings.id, 'default'))
+  await db.update(userSettings).set({ harnessLifecycleMigratedAt: `v2:${new Date(startMs).toISOString()}` }).where(eq(userSettings.id, 'default'))
 
   // Rows are taken out and put back out of order (a commitment before the task it later got), and a
   // cascade must not delete what merely points at a hidden row. Foreign keys are off for this connection only.

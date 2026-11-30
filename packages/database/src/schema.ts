@@ -939,6 +939,8 @@ export const userSettings = sqliteTable('user_settings', {
   harnessReasonedAt: text('harness_reasoned_at'), // last harness reasoner run
   /** JSON string[] — index scopes requested while the index lock was held */
   harnessIndexPendingScopes: text('harness_index_pending_scopes'),
+  /** JSON Record<kind, 'live' | 'shadow' | 'off'> — owner overrides of the registry defaults */
+  harnessDetectorModes: text('harness_detector_modes'),
   /** One-shot guard for the harness-hardening lifecycle migration */
   harnessLifecycleMigratedAt: text('harness_lifecycle_migrated_at'),
   /** Local HH:MM. No harness push between start and end. */
@@ -1724,7 +1726,7 @@ export const whatsappDmSummaries = sqliteTable('whatsapp_dm_summaries', {
   personIdIdx: index('idx_whatsapp_dm_summaries_person_id').on(table.personId),
 }))
 
-export const COMMITMENT_STATUSES = ['proposed', 'accepted', 'dismissed'] as const
+export const COMMITMENT_STATUSES = ['proposed', 'accepted', 'dismissed', 'done'] as const
 export type CommitmentStatus = (typeof COMMITMENT_STATUSES)[number]
 export const COMMITMENT_SOURCES = ['whatsapp_dm', 'whatsapp_group', 'meeting_analysis', 'email', 'voice', 'slack_channel', 'teams_chat'] as const
 export type CommitmentSource = (typeof COMMITMENT_SOURCES)[number]
@@ -1757,8 +1759,10 @@ export const commitments = sqliteTable('commitments', {
   sourceChatName: text('source_chat_name'),
   /** One Hebrew sentence from the classifier: why this is still standing. */
   sourceReason: text('source_reason'),
-  /** proposed | accepted | dismissed */
+  /** proposed | accepted | dismissed | done. `done` = delivered; `dismissed` = was never a real commitment. */
   status: text('status').notNull().default('proposed'),
+  /** ISO timestamp of the move to `done` */
+  doneAt: text('done_at'),
   taskId: text('task_id').references(() => tasks.id, { onDelete: 'set null' }),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
@@ -2074,6 +2078,17 @@ export const harnessRuns = sqliteTable('harness_runs', {
   error: text('error'),
 }, (table) => ({
   startedAtIdx: index('idx_harness_runs_started_at').on(table.startedAt),
+}))
+
+/** "Never show this kind about this person / project" — an explicit owner mute (spec: harness-hardening). */
+export const harnessMutes = sqliteTable('harness_mutes', {
+  id: text('id').primaryKey(),
+  kind: text('kind').notNull(),
+  /** `person:<id>` or `project:<id>` */
+  entityNodeId: text('entity_node_id').notNull(),
+  createdAt: text('created_at').notNull(),
+}, (table) => ({
+  pairUq: uniqueIndex('uq_harness_mutes_pair').on(table.kind, table.entityNodeId),
 }))
 
 export type PersonEmailThread = typeof personEmailThreads.$inferSelect

@@ -450,6 +450,13 @@ const HARNESS_TABLES = [
     error TEXT
   )`,
   'CREATE INDEX IF NOT EXISTS idx_harness_runs_started_at ON harness_runs(started_at)',
+  `CREATE TABLE IF NOT EXISTS harness_mutes (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    entity_node_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS uq_harness_mutes_pair ON harness_mutes(kind, entity_node_id)',
 ]
 
 const EMAIL_VOICE_TABLES = [
@@ -1875,6 +1882,8 @@ function applySqliteMigrations(sqlite: Database) {
     "ALTER TABLE user_settings ADD COLUMN harness_quiet_start TEXT NOT NULL DEFAULT '22:00'",
     "ALTER TABLE user_settings ADD COLUMN harness_quiet_end TEXT NOT NULL DEFAULT '07:00'",
     'ALTER TABLE user_settings ADD COLUMN harness_push_daily_max INTEGER NOT NULL DEFAULT 3',
+    'ALTER TABLE user_settings ADD COLUMN harness_detector_modes TEXT',
+    'ALTER TABLE commitments ADD COLUMN done_at TEXT',
   ]) {
     try { sqlite.prepare(sql).run() } catch (_) { /* column already exists */ }
   }
@@ -2002,6 +2011,7 @@ export const harnessNodes = schema.harnessNodes
 export const harnessEdges = schema.harnessEdges
 export const harnessInsights = schema.harnessInsights
 export const harnessRuns = schema.harnessRuns
+export const harnessMutes = schema.harnessMutes
 export const HARNESS_NODE_KINDS = schemaPg.HARNESS_NODE_KINDS
 export const HARNESS_EDGE_KINDS = schemaPg.HARNESS_EDGE_KINDS
 export const HARNESS_INSIGHT_SEVERITIES = schemaPg.HARNESS_INSIGHT_SEVERITIES

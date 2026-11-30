@@ -19,6 +19,7 @@ import { commitmentSourceUrl } from '../services/commitments'
 import { syncItemFromCommitment } from '../services/action-item-link'
 import { attachSlackMemberToPerson } from '../services/slack-cache-ingest'
 import { closeInsightsForCommitment } from '../services/harness-reasoner'
+import { completeCommitment } from '../services/commitment-complete'
 import { tasksRouter } from './tasks'
 import { peopleRouter } from './people'
 
@@ -354,6 +355,15 @@ export const commitmentsRouter = router({
       await closeInsightsForCommitment(ctx.db, input.commitmentId)
       await syncItemFromCommitment(ctx.db, input.commitmentId)
       return { dismissed: true }
+    }),
+
+  /** The commitment was kept. Closes it as `done` and takes it off every open insight. */
+  complete: protectedProcedure
+    .input(z.object({ id: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      const [c] = await ctx.db.select({ id: commitments.id }).from(commitments).where(eq(commitments.id, input.id))
+      if (!c) throw new TRPCError({ code: 'NOT_FOUND', message: 'Commitment not found' })
+      return { completed: await completeCommitment(ctx.db, input.id) }
     }),
 
   /** Creates a contact for an unknown group sender and attaches this commitment to them. */
