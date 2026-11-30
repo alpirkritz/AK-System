@@ -8,6 +8,8 @@ import type { StorageState } from './connector-store'
 export interface SlackCreds {
   token: string
   dCookie: string
+  /** Enterprise Grid session cookie — required alongside `d` on Grid orgs. */
+  dsCookie?: string
   teamId?: string
 }
 
@@ -27,7 +29,10 @@ export function extractSlackCreds(state: StorageState): SlackCreds | null {
       }
     }
   }
-  const d = (state.cookies ?? []).find((c) => /(^|\.)slack\.com$/.test(c.domain) && c.name === 'd')
+  const findCookie = (name: string) =>
+    (state.cookies ?? []).find((c) => /(^|\.)slack\.com$/.test(c.domain) && c.name === name)
+  const d = findCookie('d')
+  const ds = findCookie('d-s')
   if (!token || !d) return null
-  return { token, dCookie: d.value, teamId }
+  return { token, dCookie: d.value, dsCookie: ds?.value, teamId }
 }

@@ -3,7 +3,7 @@ import { authTest, postMessage, searchMessages, SlackApiError } from './slack-us
 import { extractSlackCreds } from './slack-token'
 import type { StorageState } from './connector-store'
 
-const creds = { token: 'xoxc-abc', dCookie: 'xoxd-zzz' }
+const creds = { token: 'xoxc-abc', dCookie: 'xoxd-zzz', dsCookie: 'xoxd-s-www' }
 let last: { url: string; init: RequestInit }
 function mock(body: unknown) {
   vi.stubGlobal(
@@ -22,7 +22,7 @@ describe('slack-user-client', () => {
     const r = await authTest(creds)
     expect(r.user_id).toBe('U1')
     expect(last.url).toContain('/api/auth.test')
-    expect((last.init.headers as Record<string, string>).Cookie).toBe('d=xoxd-zzz')
+    expect((last.init.headers as Record<string, string>).Cookie).toBe('d=xoxd-zzz; d-s=xoxd-s-www')
     expect(String(last.init.body)).toContain('token=xoxc-abc')
   })
 
@@ -50,7 +50,10 @@ describe('slack-user-client', () => {
 describe('extractSlackCreds', () => {
   it('pulls the xoxc token and d cookie from state', () => {
     const state: StorageState = {
-      cookies: [{ name: 'd', value: 'xoxd-ck', domain: '.slack.com' }],
+      cookies: [
+        { name: 'd', value: 'xoxd-ck', domain: '.slack.com' },
+        { name: 'd-s', value: 'xoxd-s-ck', domain: '.slack.com' },
+      ],
       origins: [
         {
           origin: 'https://app.slack.com',
@@ -58,7 +61,7 @@ describe('extractSlackCreds', () => {
         },
       ],
     }
-    expect(extractSlackCreds(state)).toEqual({ token: 'xoxc-tok-123', dCookie: 'xoxd-ck', teamId: 'T0AB123' })
+    expect(extractSlackCreds(state)).toEqual({ token: 'xoxc-tok-123', dCookie: 'xoxd-ck', dsCookie: 'xoxd-s-ck', teamId: 'T0AB123' })
   })
 
   it('returns null without both token and cookie', () => {

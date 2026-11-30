@@ -26,7 +26,7 @@ async function callSlack<T = Record<string, unknown>>(
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
-      Cookie: `d=${creds.dCookie}`,
+      Cookie: creds.dsCookie ? `d=${creds.dCookie}; d-s=${creds.dsCookie}` : `d=${creds.dCookie}`,
     },
     body,
   })
@@ -46,6 +46,21 @@ export async function listConversations(
   return callSlack<{ channels: Array<{ id: string; name?: string; is_im?: boolean; user?: string }> }>(
     creds,
     'conversations.list',
+    { types: opts.types ?? 'public_channel,private_channel,im,mpim', limit: String(opts.limit ?? 200) },
+  )
+}
+
+/**
+ * The user's own conversations. Preferred over conversations.list on Enterprise
+ * Grid, where workspace-wide listing is often org-restricted.
+ */
+export async function listUserConversations(
+  creds: SlackCreds,
+  opts: { types?: string; limit?: number } = {},
+) {
+  return callSlack<{ channels: Array<{ id: string; name?: string; is_im?: boolean; user?: string }> }>(
+    creds,
+    'users.conversations',
     { types: opts.types ?? 'public_channel,private_channel,im,mpim', limit: String(opts.limit ?? 200) },
   )
 }
