@@ -191,6 +191,7 @@ export const commitmentsRouter = router({
       // Resolve project from person's primary project association
       let projectId: string | null = null
       let projectName: string | null = null
+      let projectWorkspaceId: string | null = null
       if (c.personId) {
         const { projects } = await import('@ak-system/database')
         const [pp] = await ctx.db
@@ -201,10 +202,11 @@ export const commitmentsRouter = router({
         if (pp?.projectId) {
           projectId = pp.projectId
           const [proj] = await ctx.db
-            .select({ name: projects.name })
+            .select({ name: projects.name, workspaceId: projects.workspaceId })
             .from(projects)
             .where(eq(projects.id, pp.projectId))
           projectName = proj?.name ?? null
+          projectWorkspaceId = proj?.workspaceId ?? null
         }
       }
 
@@ -216,10 +218,16 @@ export const commitmentsRouter = router({
         if (existing) {
           meetingId = existing
           const [m] = await ctx.db
-            .select({ title: meetings.title })
+            .select({ title: meetings.title, workspaceId: meetings.workspaceId })
             .from(meetings)
             .where(eq(meetings.id, existing))
           meetingTitle = m?.title ?? null
+          // tasks.create rejects a project from another world than the task's, and the task
+          // inherits the meeting's world — so drop a suggested project that would not save.
+          if (projectId && m?.workspaceId && projectWorkspaceId && m.workspaceId !== projectWorkspaceId) {
+            projectId = null
+            projectName = null
+          }
         }
       }
 
