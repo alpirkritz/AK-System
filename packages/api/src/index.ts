@@ -39,6 +39,7 @@ import { voiceRouter } from './routers/voice'
 import { cfoRouter } from './routers/cfo'
 import { harnessRouter } from './routers/harness'
 import { slackRouter } from './routers/slack'
+import { connectorsRouter } from './routers/connectors'
 
 export type { Context, AuthSession } from './trpc'
 export { createContext } from './trpc'
@@ -388,6 +389,7 @@ export const appRouter = router({
   cfo: cfoRouter,
   harness: harnessRouter,
   slack: slackRouter,
+  connectors: connectorsRouter,
 })
 
 export type AppRouter = typeof appRouter
