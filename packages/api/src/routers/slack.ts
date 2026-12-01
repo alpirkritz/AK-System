@@ -6,10 +6,15 @@ import { z } from 'zod'
 import { TRPCError } from '@trpc/server'
 import { and, desc, eq, gte, sql } from 'drizzle-orm'
 import { protectedProcedure, router } from '../trpc'
-import { people, personExternalIds, slackChannels, slackMembers, slackMessages } from '@ak-system/database'
+import { people, personExternalIds, slackChannels, slackMembers, slackMessages, type SlackChannel } from '@ak-system/database'
 import { attachSlackMemberToPerson, slackMemberName, unlinkSlackMember } from '../services/slack-cache-ingest'
 import { slackBridgeStatus } from '../services/slack-capture'
 import { getSlackCronStatus, runSlackCron, setSlackCronEnabled } from '../services/slack-cron'
+import { getSlackSyncStatus, runAndRecordSlackSync } from '../services/slack-ec2-sync'
+import { suggestPeopleForMembers } from '../services/slack-member-suggest'
+import { getConnection } from '../services/connector-store'
+import { slackGroupInsight } from '../services/slack-group-insights'
+import { WHATSAPP_WINDOWS } from '../lib/whatsapp-time-window'
 import { peopleRouter } from './people'
 import {
   getActiveConnection,
@@ -19,6 +24,27 @@ import {
 } from '../services/slack'
 
 export const slackRouter = router({
+  /** Group insights, like WhatsApp's: one conversation, summary | topics | style. */
+  insights: router({
+    forGroup: protectedProcedure
+      .input(
+        z.object({
+          channelId: z.string().min(1),
+          window: z.enum(WHATSAPP_WINDOWS).default('7d'),
+          mode: z.enum(['summary', 'topics', 'style']).default('summary'),
+          sinceHour: z.number().int().min(0).max(23).optional(),
+          untilHour: z.number().int().min(1).max(24).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          return await slackGroupInsight(ctx.db, input)
+        } catch (err) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: err instanceof Error ? err.message : 'insight failed' })
+        }
+      }),
+  }),
+
   /** Slack cron (commitment scan + behavioral digests): switch and last run. */
   cronStatus: protectedProcedure.query(({ ctx }) => getSlackCronStatus(ctx.db)),
 
@@ -43,6 +69,29 @@ export const slackRouter = router({
     const status = await slackBridgeStatus(ctx.db)
     // lastIngestAt is the bridge heartbeat: it moves every run, with or without new messages.
     return { active: status.active, lastIngestAt: status.lastHeartbeatAt, lastMessageTs: status.lastMessageTs, messagesLast24h: status.messagesLast24h, stale: status.stale }
+  }),
+
+  /**
+   * The EC2 session sync (docs/specs/slack-ec2-sync-whatsapp-parity.md): connector state and the
+   * last run. The session itself is captured once on the Mac and kept alive by connectors-refresh.
+   */
+  syncStatus: protectedProcedure.query(async ({ ctx }) => {
+    const conn = await getConnection('slack')
+    const status = await getSlackSyncStatus(ctx.db)
+    return {
+      connected: conn?.status === 'connected',
+      connectorStatus: conn?.status ?? 'missing',
+      connectorError: conn?.lastError ?? null,
+      lastRefreshAt: conn?.lastRefreshAt ?? null,
+      ...status,
+    }
+  }),
+
+  /** Run the EC2 sync once now. */
+  syncNow: protectedProcedure.mutation(async ({ ctx }) => {
+    const result = await runAndRecordSlackSync(ctx.db)
+    if ('error' in result) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: result.error })
+    return result
   }),
 
   /**
@@ -78,11 +127,17 @@ export const slackRouter = router({
           .from(slackMessages)
           .groupBy(slackMessages.userId)).map((r) => [r.userId, Number(r.ts)]),
       )
-      return rows
+      const list = rows
         .filter((r) => !r.isSelf)
         .filter((r) => (input?.linked === undefined ? true : input.linked ? !!r.personId : !r.personId && !r.ignored))
         .map((r) => ({ ...r, name: slackMemberName(r), isSelf: !!r.isSelf, ignored: !!r.ignored, lastMessageTs: lastSeen.get(r.userId) ?? null }))
         .sort((a, b) => (b.lastMessageTs ?? 0) - (a.lastMessageTs ?? 0))
+      // A suggested contact for each unlinked member — shown with a one-click link, never auto-linked.
+      const suggestions = await suggestPeopleForMembers(
+        ctx.db,
+        list.filter((r) => !r.personId).map((r) => ({ userId: r.userId, name: r.name, email: r.email })),
+      )
+      return list.map((r) => ({ ...r, suggestion: suggestions.get(r.userId) ?? null }))
     }),
 
   /** Links a Slack member to an existing person (and moves their unknown-sender commitments). */
@@ -149,11 +204,22 @@ export const slackRouter = router({
   listChannels: protectedProcedure.query(async ({ ctx }) => {
     // Background sync — non-blocking
     syncChannels(ctx.db).catch(() => {})
-    const rows = await ctx.db
+    const rows = (await ctx.db
       .select()
       .from(slackChannels)
-      .orderBy(slackChannels.name)
+      .orderBy(slackChannels.name)) as SlackChannel[]
+    // Message count over the last 7 days, for the groups list.
+    const since = Date.now() - 7 * 86_400_000
+    const countRows = (await ctx.db
+      .select({ channelId: slackMessages.channelId, n: sql<number>`count(*)` })
+      .from(slackMessages)
+      .where(gte(slackMessages.ts, since))
+      .groupBy(slackMessages.channelId)) as { channelId: string; n: number }[]
+    const counts = new Map(countRows.map((r) => [r.channelId, Number(r.n)]))
+    // Most recently active first; never-active ones keep name order.
     return rows
+      .map((r) => ({ ...r, messagesLast7d: counts.get(r.channelId) ?? 0 }))
+      .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
   }),
 
   /** Updates channel settings (enabled, FOMO config, keywords). */
@@ -166,11 +232,13 @@ export const slackRouter = router({
         fomoThreshold: z.number().int().min(2).max(500).optional(),
         fomoWindowMinutes: z.number().int().min(1).max(60).optional(),
         keywords: z.array(z.string()).optional(),
+        priority: z.number().int().min(0).max(3).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const now = new Date().toISOString()
       const patch: Partial<typeof slackChannels.$inferInsert> = { updatedAt: now }
+      if (input.priority !== undefined) patch.priority = input.priority
       if (input.enabled !== undefined) patch.enabled = input.enabled ? 1 : 0
       if (input.fomoEnabled !== undefined) patch.fomoEnabled = input.fomoEnabled ? 1 : 0
       if (input.fomoThreshold !== undefined) patch.fomoThreshold = input.fomoThreshold

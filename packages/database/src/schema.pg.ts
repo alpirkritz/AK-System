@@ -1189,6 +1189,9 @@ export const userSettings = pgTable('user_settings', {
   slackCronEnabled: boolean('slack_cron_enabled').default(true),
   slackCronLastRunAt: text('slack_cron_last_run_at'),
   slackCronLastResult: text('slack_cron_last_result'),
+  slackSyncLastRunAt: text('slack_sync_last_run_at'),
+  slackSyncLastResult: text('slack_sync_last_result'),
+  slackWatchDefaultsAt: text('slack_watch_defaults_at'),
   slackCommitmentScanCursor: text('slack_commitment_scan_cursor'),
   /** ms timestamp (as text) of the newest teams_messages row already scanned for commitments */
   teamsCommitmentScanCursor: text('teams_commitment_scan_cursor'),
@@ -1517,6 +1520,12 @@ export const slackChannels = pgTable('slack_channels', {
   memberNames: text('member_names'),
   /** JSON string[] — Slack user ids of the members (DM counterpart lookup) */
   memberIds: text('member_ids'),
+  /** Digest ordering, like whatsapp_groups.priority */
+  priority: integer('priority').notNull().default(0),
+  /** Newest Slack ts pulled by the EC2 session sync — its incremental cursor */
+  lastSyncedTs: text('last_synced_ts'),
+  /** Epoch ms of the latest activity Slack reports for this conversation */
+  lastActivityAt: integer('last_activity_at'),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({
   teamIdIdx: index('idx_slack_channels_team_id').on(table.teamId),
@@ -1573,6 +1582,8 @@ export const slackMembers = pgTable('slack_members', {
   isSelf: integer('is_self').notNull().default(0),
   /** Hidden from the "אנשים מסלאק" link list */
   ignored: integer('ignored').notNull().default(0),
+  /** Last users.info fetch by the EC2 sync */
+  profileFetchedAt: text('profile_fetched_at'),
   updatedAt: text('updated_at').notNull(),
 })
 

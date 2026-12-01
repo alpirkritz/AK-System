@@ -12,6 +12,7 @@ import * as os from 'os'
 import * as path from 'path'
 import * as v8 from 'v8'
 import type { SlackCachePayload } from '../packages/api/src/services/slack-cache-ingest'
+import { plainSlackText } from '../packages/api/src/services/slack-text'
 
 export const SLACK_BLOB_DIR = path.join(
   os.homedir(),
@@ -134,18 +135,7 @@ function memberName(m: Rec | undefined): string {
 }
 
 /** Slack mrkdwn → plain text: mentions to names, links to labels, entities decoded. */
-export function plainSlackText(text: string, nameOf: (userId: string) => string): string {
-  return text
-    .replace(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g, (_, id: string) => `@${nameOf(id) || id}`)
-    .replace(/<#[CG][A-Z0-9]+\|([^>]*)>/g, (_, name: string) => `#${name}`)
-    .replace(/<!(here|channel|everyone)[^>]*>/g, '@$1')
-    .replace(/<(https?:[^|>]+)\|([^>]+)>/g, '$2')
-    .replace(/<(https?:[^>]+)>/g, '$1')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .trim()
-}
+export { plainSlackText }
 
 /** Turns the decoded redux state into the ingest payload. Pure — unit tested on a fixture. */
 export function extractSlackSnapshot(state: Rec): SlackCachePayload {

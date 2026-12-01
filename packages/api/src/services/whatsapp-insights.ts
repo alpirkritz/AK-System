@@ -80,24 +80,29 @@ function formatLines(messages: InsightMessage[]): string {
     .join('\n')
 }
 
-const MODE_PROMPTS: Record<GroupInsightMode, (name: string) => string[]> = {
-  summary: (name) => [
-    `A friend is briefing the user about what happened in the WhatsApp group "${name}".`,
+/** Where the group lives: a WhatsApp group, or a Slack channel / group DM at work. */
+export type InsightPlatform = 'whatsapp' | 'slack'
+
+const PLACE: Record<InsightPlatform, string> = { whatsapp: 'WhatsApp group', slack: 'work Slack conversation' }
+
+const MODE_PROMPTS: Record<GroupInsightMode, (name: string, place: string) => string[]> = {
+  summary: (name, place) => [
+    `A friend is briefing the user about what happened in the ${place} "${name}".`,
     'Write in natural spoken Hebrew (unless most messages are in English).',
     'Sound like a friend telling you over coffee — not a report, no bullet points, no labels.',
     'Cover naturally: what the conversation was about, what people discussed, any outcome or decision, and the overall vibe.',
     '3–6 short sentences. Do not invent facts not in the messages. Do not quote long excerpts.',
     'If nothing meaningful happened, say that plainly in a casual tone.',
   ],
-  topics: (name) => [
-    `Analyze the WhatsApp group "${name}" and tell the user what is being discussed.`,
+  topics: (name, place) => [
+    `Analyze the ${place} "${name}" and tell the user what is being discussed.`,
     'Write in Hebrew (unless most messages are in English).',
     'Structure: a short opening line, then 3–6 bullet points — each a distinct topic or open thread.',
     'For each topic note if there is a decision, an open question, or something that needs the user\'s attention.',
     'Be concrete and grounded in the messages. Do not invent facts.',
   ],
-  style: (name) => [
-    `Study the WhatsApp group "${name}" over this period and produce insight about it, not just a summary.`,
+  style: (name, place) => [
+    `Study the ${place} "${name}" over this period and produce insight about it, not just a summary.`,
     'Write in Hebrew (unless most messages are in English).',
     'Cover: recurring themes, the tone/vibe, who drives the conversation, and any patterns you notice over time.',
     'Then add YOUR OWN original observations and suggestions, clearly framed as your opinion (e.g. "לדעתי", "שווה לשים לב").',
@@ -111,6 +116,7 @@ export async function generateGroupInsight(
   messages: InsightMessage[],
   mode: GroupInsightMode,
   rangeLabel?: string,
+  platform: InsightPlatform = 'whatsapp',
 ): Promise<string> {
   if (messages.length === 0) {
     return rangeLabel
@@ -119,7 +125,7 @@ export async function generateGroupInsight(
   }
   const model = getModel()
   const prompt = [
-    ...MODE_PROMPTS[mode](displayName),
+    ...MODE_PROMPTS[mode](displayName, PLACE[platform]),
     ...(rangeLabel
       ? [
           `The messages below cover exactly this period: ${rangeLabel} (Israel local time, timestamps shown as DD.MM, HH:MM).`,

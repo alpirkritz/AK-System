@@ -172,6 +172,15 @@ export const NOTIFICATION_TYPES: NotificationTypeDef[] = [
     defaultTime: '20:30',
   },
   {
+    id: 'slack_daily_digest',
+    category: 'whatsapp',
+    label: 'סיכום סלאק יומי',
+    description: 'סיכום אחד של היום בערוצים, בקבוצות ובהודעות הפרטיות בסלאק שבמעקב',
+    availableChannels: ALL_CHANNELS,
+    schedulable: true,
+    defaultTime: '18:30',
+  },
+  {
     id: 'slack_fomo',
     category: 'whatsapp',
     label: 'FOMO בסלאק',
