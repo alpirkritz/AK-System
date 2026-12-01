@@ -35,6 +35,7 @@ vi.mock('@whiskeysockets/baileys', () => ({
   makeWASocket: () => socket,
   useMultiFileAuthState: async () => ({ state: { creds: {}, keys: {} }, saveCreds: vi.fn() }),
   fetchLatestBaileysVersion: async () => ({ version: [2, 3000, 0] }),
+  fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
   makeCacheableSignalKeyStore: (keys: unknown) => keys,
   jidNormalizedUser: (jid: string) => jid,
   DisconnectReason: { loggedOut: 401 },

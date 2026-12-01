@@ -2,6 +2,7 @@ import {
   makeWASocket,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   jidNormalizedUser,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
@@ -448,6 +449,23 @@ async function handleInboundMessage(msg: proto.IWebMessageInfo): Promise<void> {
   }
 }
 
+/**
+ * Which WA Web version to announce. The version file in the Baileys repo lags behind
+ * WhatsApp's minimum supported version; when it does, the server answers every handshake
+ * with `failure reason=405` and the bridge loops forever (2026-12-01). The live WA Web
+ * version is authoritative, so ask it first and fall back to the repo's file.
+ */
+async function resolveWaVersion(): Promise<[number, number, number]> {
+  try {
+    const { version, isLatest } = await fetchLatestWaWebVersion({})
+    if (isLatest) return version as [number, number, number]
+  } catch {
+    /* fall through to the repo version */
+  }
+  const { version } = await fetchLatestBaileysVersion()
+  return version as [number, number, number]
+}
+
 export async function startWhatsAppClient(): Promise<void> {
   if (sock) return
 
@@ -455,7 +473,7 @@ export async function startWhatsAppClient(): Promise<void> {
   mkdirSync(config.authStatePath, { recursive: true })
 
   const { state, saveCreds } = await useMultiFileAuthState(config.authStatePath)
-  const { version } = await fetchLatestBaileysVersion()
+  const version = await resolveWaVersion()
 
   const socket = makeWASocket({
     version,
