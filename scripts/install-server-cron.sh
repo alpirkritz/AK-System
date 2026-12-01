@@ -28,6 +28,16 @@ APP_URL="${APP_URL%/}"
 
 GENERATED="$(sed -e "s|__CRON_SECRET__|${CRON_SECRET}|g" -e "s|__APP_URL__|${APP_URL}|g" "$TEMPLATE")"
 
+# The backup cron block is owned by install-backup-cron.sh. Replacing the whole crontab here used to
+# drop it silently (a deploy on 2026-11-30 lost the nightly backup), so carry it over.
+BEGIN="# >>> ak-backup (managed by scripts/install-backup-cron.sh) >>>"
+END="# <<< ak-backup <<<"
+KEEP="$(crontab -l 2>/dev/null | awk -v b="$BEGIN" -v e="$END" '$0==b{on=1} on{print} $0==e{on=0}' || true)"
+if [ -n "$KEEP" ]; then
+  GENERATED="$GENERATED"$'\n'"$KEEP"
+  echo "→ Preserving the existing backup cron block"
+fi
+
 echo "→ Installing crontab for $(whoami) (target: $APP_URL)"
 printf '%s\n' "$GENERATED" | crontab -
 
