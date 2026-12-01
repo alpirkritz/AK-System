@@ -99,6 +99,37 @@ describe('meetings router — analyzeTranscript & getAnalysis', () => {
     expect(analysis!.actionItems).toHaveLength(2)
   })
 
+  it('still returns the analysis when an item points at a task that no longer exists', async () => {
+    const { caller, meeting } = await seedMeetingWithTranscript('Stale task link')
+    const { analysisId } = await caller.meetings.analyzeTranscript({ meetingId: meeting.id })
+
+    const { getDb, meetingAnalyses, commitments } = await import('@ak-system/database')
+    const { eq } = await import('drizzle-orm')
+    const db = getDb()
+    const now = new Date().toISOString()
+    await db.insert(commitments).values({
+      id: 'cm_stale',
+      owner: 'me',
+      content: 'לעדכן את הרואדמאפ עד יום רביעי',
+      source: 'voice',
+      sourceId: meeting.id,
+      status: 'accepted',
+      taskId: null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    // Prod state: the task was deleted after creation, the item kept its taskId.
+    await db
+      .update(meetingAnalyses)
+      .set({ actionItemsJson: JSON.stringify([{ content: 'לעדכן את הרואדמאפ עד יום רביעי', commitmentId: 'cm_stale', taskId: 't_gone' }]) })
+      .where(eq(meetingAnalyses.id, analysisId))
+
+    const analysis = await caller.meetings.getAnalysis({ meetingId: meeting.id })
+    expect(analysis).not.toBeNull()
+    expect(analysis!.status).toBe('completed')
+    expect(analysis!.actionItems).toHaveLength(1)
+  })
+
   it('returns null when no analysis exists', async () => {
     const caller = await createTestCaller()
 

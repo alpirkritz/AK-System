@@ -1025,8 +1025,14 @@ export const meetingsRouter = router({
       // Heals older analyses on view: pair items with their commitments and pull in state
       // changed under התחייבויות (docs/specs/commitment-task-linking.md).
       if (analysis.status === 'completed' && analysis.actionItemsJson) {
-        const { linkAnalysisItems } = await import('../services/action-item-link')
-        analysis.actionItemsJson = (await linkAnalysisItems(ctx.db, analysis.id)).actionItemsJson
+        // Best-effort: a failed heal (e.g. an item pointing at a deleted task) must never hide an
+        // analysis that is already saved, so fall back to the stored items.
+        try {
+          const { linkAnalysisItems } = await import('../services/action-item-link')
+          analysis.actionItemsJson = (await linkAnalysisItems(ctx.db, analysis.id)).actionItemsJson
+        } catch (err) {
+          console.warn('[meetings] getAnalysis heal failed, serving stored items:', err)
+        }
       }
 
       return {
