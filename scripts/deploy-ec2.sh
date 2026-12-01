@@ -183,7 +183,10 @@ ssh "${SSH_OPTS[@]}" "$REMOTE" \
 step "Install backup cron"
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
   "cd '$DEPLOY_PATH' && APP_URL=http://127.0.0.1:3000 bash scripts/install-backup-cron.sh" \
-  || echo "⚠  backup cron skipped (complete docs/deploy/backup-and-restore.md one-time setup first)"
+  || { echo "✗  backup cron install FAILED - the nightly backup would not run. Fix it (docs/deploy/backup-and-restore.md) and re-run scripts/install-backup-cron.sh on the instance."; exit 1; }
+# Verify: a deploy once left the crontab without the backup job and nothing noticed.
+ssh "${SSH_OPTS[@]}" "$REMOTE" "crontab -l | grep -q 'backup-daily.sh'" \
+  || { echo "✗  crontab on the instance has no backup-daily.sh job after install"; exit 1; }
 
 # ── 7. Re-sync WhatsApp group rules to the bridge ─────────────────────────────
 # The bridge holds its watch config in memory + a persisted file; re-push from the
