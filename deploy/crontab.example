@@ -60,6 +60,10 @@ SHELL=/bin/bash
 7-59/10 * * * * curl -sf -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/whatsapp-group-commitments >/dev/null 2>&1
 # Slack channel commitments — every 10 min. Only enabled channels.
 8-59/10 * * * * curl -sf -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/slack-commitments >/dev/null 2>&1
+# Slack via the EC2 web session — every 15 min: DMs, group DMs, watched channels (slack-ec2-sync-whatsapp-parity)
+3-59/15 * * * * curl -sf -m 600 -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/slack-sync >/dev/null 2>&1
+# Slack daily digest — polled every 15 min, sends at the configured time (default 18:30)
+*/15 * * * * curl -sf -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/slack-daily-digest >/dev/null 2>&1
 # 1:1 WhatsApp summaries (19:00 UTC ≈ 21:00/22:00 Israel). Commitments are also proposed here if the 10-min scan missed one.
 0 19 * * * curl -sf -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/whatsapp-dm-summary >/dev/null 2>&1
 # Gmail threads with known people (last 30 days) + proposed commitments — hourly

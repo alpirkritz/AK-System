@@ -246,16 +246,17 @@ export function arrangeDailyDigest(input: {
   }
 }
 
-function headerLine(dateLabel: string): string {
-  return `${DIGEST_TITLE} — ${dateLabel}`
+function headerLine(dateLabel: string, title = DIGEST_TITLE): string {
+  return `${title} — ${dateLabel}`
 }
 
-export function renderDailyDigestPlain(digest: ArrangedDigest): string {
+/** `title` lets another source (the Slack digest) reuse the renderer under its own heading. */
+export function renderDailyDigestPlain(digest: ArrangedDigest, title = DIGEST_TITLE): string {
   if (digest.emptyDay) {
-    return `${headerLine(digest.dateLabel)}\n\n${digest.stalled ? stalledBody(digest.stalled) : QUIET_DAY_BODY}`
+    return `${headerLine(digest.dateLabel, title)}\n\n${digest.stalled ? stalledBody(digest.stalled) : QUIET_DAY_BODY}`
   }
 
-  const lines: string[] = [headerLine(digest.dateLabel), '']
+  const lines: string[] = [headerLine(digest.dateLabel, title), '']
   if (!digest.passthrough && digest.actions.length > 0) {
     lines.push(ACTION_HEADING)
     for (const action of digest.actions) {
@@ -276,12 +277,12 @@ export function renderDailyDigestPlain(digest: ArrangedDigest): string {
 }
 
 /** Markdown twin for the in-app notification. Headings and bullets match parseNotificationBody. */
-export function renderDailyDigestMarkdown(digest: ArrangedDigest): string {
+export function renderDailyDigestMarkdown(digest: ArrangedDigest, title = DIGEST_TITLE): string {
   if (digest.emptyDay) {
-    return `# ${headerLine(digest.dateLabel)}\n\n${digest.stalled ? stalledBody(digest.stalled) : QUIET_DAY_BODY}`
+    return `# ${headerLine(digest.dateLabel, title)}\n\n${digest.stalled ? stalledBody(digest.stalled) : QUIET_DAY_BODY}`
   }
 
-  const lines: string[] = [`# ${headerLine(digest.dateLabel)}`, '']
+  const lines: string[] = [`# ${headerLine(digest.dateLabel, title)}`, '']
   if (!digest.passthrough && digest.actions.length > 0) {
     lines.push(`## ${ACTION_HEADING}`)
     for (const action of digest.actions) {

@@ -53,14 +53,46 @@ interface MailThread {
   gmailUrl: string | null
 }
 
-/** WhatsApp and email on one time line, newest first — both are just ways we talked. */
-type TimelineItem = { kind: 'wa'; ts: number; m: Snippet } | { kind: 'mail'; ts: number; t: MailThread }
+interface SlackSnippet {
+  id: string
+  channelLabel: string
+  kind: 'dm' | 'group_dm' | 'channel'
+  senderName: string
+  fromMe: boolean
+  text: string
+  ts: number
+}
 
-function mergeTimeline(whatsapp: Snippet[], mail: MailThread[]): TimelineItem[] {
+/** WhatsApp, Slack and email on one time line, newest first — all just ways we talked. */
+type TimelineItem =
+  | { kind: 'wa'; ts: number; m: Snippet }
+  | { kind: 'mail'; ts: number; t: MailThread }
+  | { kind: 'slack'; ts: number; s: SlackSnippet }
+
+function mergeTimeline(whatsapp: Snippet[], mail: MailThread[], slack: SlackSnippet[] = []): TimelineItem[] {
   return [
     ...whatsapp.map((m) => ({ kind: 'wa' as const, ts: m.ts, m })),
     ...mail.map((t) => ({ kind: 'mail' as const, ts: new Date(t.date).getTime(), t })),
+    ...slack.map((s) => ({ kind: 'slack' as const, ts: s.ts, s })),
   ].sort((a, b) => b.ts - a.ts)
+}
+
+function SlackItem({ s, muted }: { s: SlackSnippet; muted?: boolean }) {
+  return (
+    <li className={muted ? 'text-[#97a4c2]' : 'text-[#b8c4dc]'} data-testid="person-slack-snippet">
+      <div className="flex items-center gap-1.5">
+        <span className="text-[#5a688c] tabular-nums shrink-0">{tsLabel(s.ts)}</span>
+        <span className="pill text-[10px] py-0 inline-flex items-center gap-1 shrink-0" data-testid="snippet-source-slack">
+          <MessageCircle className="w-2.5 h-2.5" aria-hidden />
+          סלאק
+        </span>
+        <span className="text-[#5a688c] truncate">
+          · {s.kind === 'dm' ? (s.fromMe ? 'ממני' : 'אליי') : `${s.channelLabel} · ${s.fromMe ? 'אני' : s.senderName}`}
+        </span>
+      </div>
+      <p className="leading-relaxed line-clamp-2">{s.text}</p>
+    </li>
+  )
 }
 
 function MailItem({ t, muted }: { t: MailThread; muted?: boolean }) {
@@ -179,13 +211,24 @@ export function PersonContextCard({ personId }: { personId: string }) {
 
   if (!ctx) return null
   const cutoff = ctx.lastNotionMeetingDate ? new Date(`${ctx.lastNotionMeetingDate}T23:59:59`).getTime() : 0
-  const sinceAll = mergeTimeline(ctx.whatsappSinceMeeting, ctx.emailThreads.filter((t) => new Date(t.date).getTime() > cutoff))
-  const olderAll = mergeTimeline(ctx.olderWhatsapp, ctx.emailThreads.filter((t) => new Date(t.date).getTime() <= cutoff))
+  const slackSnippets = ctx.slack?.snippets ?? []
+  const sinceAll = mergeTimeline(
+    ctx.whatsappSinceMeeting,
+    ctx.emailThreads.filter((t) => new Date(t.date).getTime() > cutoff),
+    slackSnippets.filter((s) => s.ts > cutoff),
+  )
+  const olderAll = mergeTimeline(
+    ctx.olderWhatsapp,
+    ctx.emailThreads.filter((t) => new Date(t.date).getTime() <= cutoff),
+    slackSnippets.filter((s) => s.ts <= cutoff),
+  )
   const since = showAllSince ? sinceAll : sinceAll.slice(0, SINCE_SHOWN)
   const renderItem = (item: TimelineItem, muted?: boolean) =>
     item.kind === 'wa'
       ? <SnippetItem key={item.m.id} m={item.m} muted={muted} onPin={onPin} pinning={pin.isPending} />
-      : <MailItem key={item.t.id} t={item.t} muted={muted} />
+      : item.kind === 'slack'
+        ? <SlackItem key={item.s.id} s={item.s} muted={muted} />
+        : <MailItem key={item.t.id} t={item.t} muted={muted} />
 
   return (
     <section className="mb-5" data-testid="person-context-card">

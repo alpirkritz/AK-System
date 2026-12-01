@@ -966,6 +966,11 @@ export const userSettings = sqliteTable('user_settings', {
   slackCronLastRunAt: text('slack_cron_last_run_at'),
   /** JSON of the last run's result, or {"error": "..."} */
   slackCronLastResult: text('slack_cron_last_result'),
+  /** EC2 Slack session sync (slack-ec2-sync): last run + JSON result */
+  slackSyncLastRunAt: text('slack_sync_last_run_at'),
+  slackSyncLastResult: text('slack_sync_last_result'),
+  /** One-shot "watch every non-broad channel" pass done (slack-ec2-sync-whatsapp-parity) */
+  slackWatchDefaultsAt: text('slack_watch_defaults_at'),
   slackCommitmentScanCursor: text('slack_commitment_scan_cursor'), // ms ts (as text) of the newest slack_messages row already scanned for channel commitments
   teamsCommitmentScanCursor: text('teams_commitment_scan_cursor'), // ms ts (as text) of the newest teams_messages row already scanned
   updatedAt: text('updated_at').notNull(),
@@ -1356,6 +1361,12 @@ export const slackChannels = sqliteTable('slack_channels', {
   memberNames: text('member_names'),
   /** JSON string[] — Slack user ids of the members (DM counterpart lookup) */
   memberIds: text('member_ids'),
+  /** Digest ordering, like whatsapp_groups.priority */
+  priority: integer('priority').notNull().default(0),
+  /** Newest Slack ts pulled by the EC2 session sync — its incremental cursor */
+  lastSyncedTs: text('last_synced_ts'),
+  /** Epoch ms of the latest activity Slack reports for this conversation */
+  lastActivityAt: integer('last_activity_at'),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({
   teamIdIdx: index('idx_slack_channels_team_id').on(table.teamId),
@@ -1410,6 +1421,8 @@ export const slackMembers = sqliteTable('slack_members', {
   isSelf: integer('is_self', { mode: 'boolean' }).notNull().default(false),
   /** Hidden from the "אנשים מסלאק" link list */
   ignored: integer('ignored', { mode: 'boolean' }).notNull().default(false),
+  /** Last users.info fetch by the EC2 sync */
+  profileFetchedAt: text('profile_fetched_at'),
   updatedAt: text('updated_at').notNull(),
 })
 

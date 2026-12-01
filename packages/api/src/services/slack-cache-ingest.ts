@@ -9,6 +9,7 @@ import { commitments, people, personExternalIds, slackChannels, slackMembers, ty
 import { ingestSlackMessage, scanSlackCommitments, type SlackCommitmentScanResult } from './slack'
 import { learnAlias, resolvePerson } from './person-resolution'
 import type { MessageClassifier } from './whatsapp-dm'
+import { isBroadChannel } from './slack-text'
 
 type Db = ReturnType<typeof getDb>
 
@@ -79,7 +80,7 @@ async function personByWorkEmail(db: Db, email: string): Promise<string | null> 
  * Auto-link: existing link → exact email (person email or learned work email) → a unique exact
  * name/alias. Fuzzy or ambiguous names are never linked; they wait in the "אנשים מסלאק" list.
  */
-async function autoLinkMember(db: Db, teamId: string, m: SlackCachePayload['members'][number]): Promise<boolean> {
+export async function autoLinkMember(db: Db, teamId: string, m: SlackCachePayload['members'][number]): Promise<boolean> {
   if (m.isSelf) return false
   if (await personForSlackUser(db, teamId, m.userId)) return false
   let personId: string | null = m.email ? await personByWorkEmail(db, m.email) : null
@@ -124,8 +125,9 @@ export async function ingestSlackCache(
   }
   const nameById = new Map(payload.members.map((m) => [m.userId, slackMemberName(m)]))
 
-  // 2. Conversations. A new channel starts enabled only where Alpir posted or was mentioned;
-  //    DMs and group DMs always start enabled. Existing rows keep the user's toggle.
+  // 2. Conversations. Every new conversation starts watched except broad org-wide channels
+  //    (general, announcements…) where Alpir neither posted nor was mentioned.
+  //    Existing rows keep the user's toggle. docs/specs/slack-ec2-sync-whatsapp-parity.md
   const selfActive = new Set<string>()
   for (const msg of payload.messages) {
     if (msg.userId === payload.selfUserId) selfActive.add(msg.channelId)
@@ -158,7 +160,7 @@ export async function ingestSlackCache(
       await db.insert(slackChannels).values({
         id: `sc_${c.channelId}`,
         channelId: c.channelId,
-        enabled: c.kind !== 'channel' || selfActive.has(c.channelId) ? 1 : 0,
+        enabled: c.kind !== 'channel' || !isBroadChannel(c.name) || selfActive.has(c.channelId) ? 1 : 0,
         ...common,
       })
     }

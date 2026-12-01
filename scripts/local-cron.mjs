@@ -32,6 +32,8 @@ const JOBS = [
   ['whatsapp-dm-commitments', 10],
   ['whatsapp-group-commitments', 10],
   ['slack-commitments', 10],
+  ['slack-sync', 15],
+  ['slack-daily-digest', 15],
   ['email-sync', 60],
   ['finance-narrative', 1440],
   ['harness-insights', 360],

@@ -355,6 +355,11 @@ const SLACK_COLUMNS: string[] = [
   "ALTER TABLE slack_channels ADD COLUMN kind TEXT NOT NULL DEFAULT 'channel'",
   'ALTER TABLE slack_channels ADD COLUMN member_names TEXT',
   'ALTER TABLE slack_channels ADD COLUMN member_ids TEXT',
+  // spec: slack-ec2-sync-whatsapp-parity
+  'ALTER TABLE slack_channels ADD COLUMN priority INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE slack_channels ADD COLUMN last_synced_ts TEXT',
+  'ALTER TABLE slack_channels ADD COLUMN last_activity_at INTEGER',
+  'ALTER TABLE slack_members ADD COLUMN profile_fetched_at TEXT',
 ]
 
 const TEAMS_TABLES = [
@@ -1908,6 +1913,9 @@ function applySqliteMigrations(sqlite: Database) {
     'ALTER TABLE user_settings ADD COLUMN slack_cron_enabled INTEGER DEFAULT 1',
     'ALTER TABLE user_settings ADD COLUMN slack_cron_last_run_at TEXT',
     'ALTER TABLE user_settings ADD COLUMN slack_cron_last_result TEXT',
+    'ALTER TABLE user_settings ADD COLUMN slack_sync_last_run_at TEXT',
+    'ALTER TABLE user_settings ADD COLUMN slack_sync_last_result TEXT',
+    'ALTER TABLE user_settings ADD COLUMN slack_watch_defaults_at TEXT',
     'ALTER TABLE user_settings ADD COLUMN teams_commitment_scan_cursor TEXT',
     'ALTER TABLE identity_queue ADD COLUMN email TEXT',
     'ALTER TABLE people ADD COLUMN attention_ack_at TEXT',

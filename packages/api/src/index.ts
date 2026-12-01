@@ -332,6 +332,11 @@ export {
   urgentBehavioralPushedToday,
 } from './services/behavioral-push'
 export { ingestSlackCache, type SlackCachePayload, type SlackCacheIngestResult } from './services/slack-cache-ingest'
+export { runAndRecordSlackSync, runSlackEc2Sync, getSlackSyncStatus, type SlackSyncResult } from './services/slack-ec2-sync'
+export {
+  runSlackDailyDigest,
+  SLACK_DAILY_DIGEST_TYPE,
+} from './services/slack-daily-digest'
 export { BEHAVIORAL_INSIGHT_KINDS, isBehavioralKind } from './services/behavioral-detectors'
 export { isGragMirrorEnabled, mirrorToGrag } from './services/harness-grag'
 export {

@@ -89,7 +89,7 @@ export interface PersonContextExtras {
   /** Has a phone or a manual link, so a 1:1 chat can be recognised */
   captureReachable: boolean
   latestDmSummary: DmSummarySnippet | null
-  /** Counts only: how many Slack messages with this person were captured */
+  /** How many Slack messages with this person were captured, plus the latest as snippets */
   slack: SlackPersonCapture
   proposedCommitments: PersonCommitment[]
   emailThreads: EmailThreadSnippet[]
@@ -159,21 +159,29 @@ export function personRecommendation(input: {
   lastNotionMeetingDate: string | null
   latestWhatsapp: WhatsAppSnippet | null
   whatsappSinceCount: number
+  /** The latest Slack message with this person — chat like WhatsApp (slack-ec2-sync-whatsapp-parity) */
+  latestSlack?: { text: string; ts: number } | null
+  slackSinceCount?: number
   openLoopCount: number
   trend: WarmthResult['trend']
   /** Meeting prep never carries raw chat text. */
   quoteChat?: boolean
 }): string | null {
   const parts: string[] = []
-  const { lastNotionMeetingDate: noteDate, latestWhatsapp: wa } = input
+  const { lastNotionMeetingDate: noteDate } = input
   const quoteChat = input.quoteChat ?? true
-  if (noteDate && input.whatsappSinceCount > 0 && wa) {
-    parts.push(`הוואטסאפ חדש יותר מהפגישה ב-${shortDate(noteDate)} · הסיכום בנושן לא מעודכן`)
-    if (quoteChat) parts.push(`התחל מ: "${quote(wa.text)}"`)
+  // The newest chat wins, whichever app it came from.
+  const wa = input.latestWhatsapp
+  const sl = input.latestSlack ?? null
+  const chat = sl && (!wa || sl.ts > wa.ts) ? { text: sl.text, app: 'הסלאק', inApp: 'בסלאק' } : wa ? { text: wa.text, app: 'הוואטסאפ', inApp: 'בוואטסאפ' } : null
+  const sinceCount = input.whatsappSinceCount + (input.slackSinceCount ?? 0)
+  if (noteDate && sinceCount > 0 && chat) {
+    parts.push(`${chat.app} חדש יותר מהפגישה ב-${shortDate(noteDate)} · הסיכום בנושן לא מעודכן`)
+    if (quoteChat) parts.push(`התחל מ: "${quote(chat.text)}"`)
   } else if (noteDate) {
     parts.push(`הסיכום מהפגישה ב-${shortDate(noteDate)} עדיין העדכני ביותר`)
-  } else if (wa) {
-    parts.push(quoteChat ? `אין פגישה מתועדת · התחל מהוואטסאפ: "${quote(wa.text)}"` : 'אין פגישה מתועדת · השיחה האחרונה בוואטסאפ')
+  } else if (chat) {
+    parts.push(quoteChat ? `אין פגישה מתועדת · התחל מ${chat.app}: "${quote(chat.text)}"` : `אין פגישה מתועדת · השיחה האחרונה ${chat.inApp}`)
   }
   if (input.openLoopCount > 0) parts.push(`${input.openLoopCount} משימות פתוחות מולו`)
   if (input.trend === 'cooling') parts.push('נראה שהוא לא במיטבו · כדאי לקבוע 1:1')
@@ -299,6 +307,8 @@ export async function buildPersonContext(db: Db, personId: string, today = new D
     .orderBy(desc(personEmailThreads.date))
     .limit(EMAIL_LIMIT)
   const { recordings: voiceRecordings } = await listVoiceRecordings(db, { personId, limit: VOICE_LIMIT })
+  const slack = await slackCaptureForPerson(db, personId)
+  const slackChat = slack.snippets.filter((s) => s.text.trim())
 
   const circles = await circlesForPerson(db, personId)
   const warmth = await personWarmth(db, personId)
@@ -309,6 +319,8 @@ export async function buildPersonContext(db: Db, personId: string, today = new D
       lastNotionMeetingDate,
       latestWhatsapp: merged.find((r) => r.text !== '[expired]') ?? null,
       whatsappSinceCount: whatsappSinceMeeting.length,
+      latestSlack: slackChat[0] ?? null,
+      slackSinceCount: slackChat.filter((s) => s.ts > cutoff).length,
       openLoopCount: openLoopsForPerson.length,
       trend: attentionTrend(attention, warmth.trend),
     }),
@@ -323,7 +335,7 @@ export async function buildPersonContext(db: Db, personId: string, today = new D
     captureWhatsapp: !!person.captureWhatsapp,
     captureReachable: (await dmJidsForPerson(db, personId, person.phone)).length > 0,
     latestDmSummary: latestSummary ?? null,
-    slack: await slackCaptureForPerson(db, personId),
+    slack,
     proposedCommitments: proposedCommitments.map((c) => ({ ...c, sourceUrl: commitmentSourceUrl(c) })),
     emailThreads: emailRows.map(({ gmailThreadId, accountEmail, ...t }) => ({
       ...t,
@@ -410,6 +422,8 @@ export async function meetingPrepRelationship(db: Db, meetingId: string): Promis
       lastNotionMeetingDate: ctx.lastNotionMeetingDate,
       latestWhatsapp: ctx.whatsappSinceMeeting[0] ?? ctx.olderWhatsapp[0] ?? null,
       whatsappSinceCount: ctx.whatsappSinceMeeting.length,
+      latestSlack: ctx.slack.snippets[0] ?? null,
+      slackSinceCount: ctx.slack.snippets.filter((s) => !ctx.lastNotionMeetingDate || s.ts > new Date(`${ctx.lastNotionMeetingDate}T23:59:59`).getTime()).length,
       openLoopCount: ctx.openLoopsForPerson.length,
       trend: attentionTrend(ctx.attention, ctx.warmth.trend),
       quoteChat: false,

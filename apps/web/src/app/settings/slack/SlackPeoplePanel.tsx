@@ -83,7 +83,14 @@ function MemberRow({
   onCreate,
   onIgnore,
 }: {
-  member: { userId: string; name: string; email: string | null; title: string | null; lastMessageTs: number | null }
+  member: {
+    userId: string
+    name: string
+    email: string | null
+    title: string | null
+    lastMessageTs: number | null
+    suggestion?: { personId: string; name: string; reason: 'name' | 'transliteration' } | null
+  }
   busy: boolean
   onLink: (personId: string) => void
   onCreate: () => void
@@ -116,6 +123,16 @@ function MemberRow({
           </button>
         </div>
       </div>
+      {member.suggestion && !picking && (
+        <div className="flex items-center gap-2 text-xs" data-testid="slack-member-suggestion">
+          <span className="text-[#888]">אולי זה</span>
+          <span className="font-medium text-[#f0ede6]">{member.suggestion.name}</span>
+          <span className="text-[#555]">{member.suggestion.reason === 'transliteration' ? '(לפי צליל השם)' : '(לפי השם)'}</span>
+          <button className="btn btn-primary text-xs" disabled={busy} onClick={() => onLink(member.suggestion!.personId)}>
+            קשר
+          </button>
+        </div>
+      )}
       {picking && (
         <div className="space-y-1">
           <input className="input text-sm w-full" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="חפש אדם..." autoFocus />

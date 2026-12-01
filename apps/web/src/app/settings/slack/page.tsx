@@ -8,7 +8,9 @@ import { SlackCronPanel } from '@/components/slack/SlackCronPanel'
 
 const NO_CHANNELS: never[] = []
 
-type Tab = 'connection' | 'channels' | 'people' | 'schedule'
+type Tab = 'connection' | 'channels' | 'insights' | 'people' | 'schedule'
+type InsightWindow = 'today' | 'yesterday' | '24h' | '7d' | '30d'
+type InsightMode = 'summary' | 'topics' | 'style'
 
 function Toggle({
   checked,
@@ -49,7 +51,25 @@ interface ChannelDraft {
   fomoWindowMinutes: number
   keywords: string
   kind?: string
+  priority?: number
+  messagesLast7d?: number
+  lastActivityAt?: number | null
   expanded?: boolean
+}
+
+const PRIORITY_OPTIONS: { value: number; label: string }[] = [
+  { value: 0, label: 'רגיל' },
+  { value: 1, label: 'חשוב' },
+  { value: 2, label: 'קריטי' },
+]
+
+function relativeTime(ms: number): string {
+  const min = Math.round((Date.now() - ms) / 60_000)
+  if (min < 1) return 'עכשיו'
+  if (min < 60) return `לפני ${min} דק׳`
+  const h = Math.round(min / 60)
+  if (h < 48) return `לפני ${h} שע׳`
+  return `לפני ${Math.round(h / 24)} ימים`
 }
 
 const KIND_SECTIONS: { kind: string; label: string }[] = [
@@ -64,15 +84,20 @@ export default function SlackSettingsPage() {
   const [message, setMessage] = useState<string | null>(null)
   const [channels, setChannels] = useState<ChannelDraft[]>([])
   const [saving, setSaving] = useState<string | null>(null)
+  const [insightChannel, setInsightChannel] = useState('')
+  const [insightWindow, setInsightWindow] = useState<InsightWindow>('7d')
+  const [insight, setInsight] = useState<{ text: string; messageCount: number } | null>(null)
 
   const utils = trpc.useUtils()
   const { data: connection, isLoading: connLoading, refetch: refetchConn } = trpc.slack.getConnection.useQuery()
   // The desktop-cache bridge (local-chat-cache-ingest) has no OAuth connection row.
   const { data: cache } = trpc.slack.cacheStatus.useQuery()
+  // The EC2 web-session sync (slack-ec2-sync-whatsapp-parity) — the primary source.
+  const { data: sync, refetch: refetchSync } = trpc.slack.syncStatus.useQuery()
   const viaCache = !connection?.connected && !!cache?.active
-  const hasSlack = !!connection?.connected || viaCache
+  const hasSlack = !!connection?.connected || viaCache || !!sync?.connected
   const { data: channelData, isLoading: channelsLoading } = trpc.slack.listChannels.useQuery(undefined, {
-    enabled: tab === 'channels' && hasSlack,
+    enabled: (tab === 'channels' || tab === 'insights') && hasSlack,
   })
   // Stable fallback: an inline `= []` default is a new array every render, and the
   // seeding effect below keyed on it re-ran forever ("Maximum update depth exceeded").
@@ -92,6 +117,19 @@ export default function SlackSettingsPage() {
       await utils.slack.listChannels.invalidate()
     },
     onError: () => setMessage('לא הצלחתי לשמור. נסה שוב.'),
+  })
+
+  const syncNowMut = trpc.slack.syncNow.useMutation({
+    onSuccess: async (res) => {
+      setMessage(`סונכרן: ${res.stored} הודעות חדשות, ${res.newConversations} שיחות חדשות${res.capped ? ' · ממשיך בסבב הבא' : ''}.`)
+      await Promise.all([refetchSync(), utils.slack.listChannels.invalidate(), utils.slack.listMembers.invalidate()])
+    },
+    onError: (e) => setMessage(`הסנכרון נכשל: ${e.message}`),
+  })
+
+  const insightMut = trpc.slack.insights.forGroup.useMutation({
+    onSuccess: (res) => setInsight({ text: res.text, messageCount: res.messageCount }),
+    onError: (e) => setMessage(`שגיאה: ${e.message}`),
   })
 
   const syncUsersMut = trpc.slack.syncUsers.useMutation({
@@ -148,6 +186,7 @@ export default function SlackSettingsPage() {
         fomoThreshold: ch.fomoThreshold,
         fomoWindowMinutes: ch.fomoWindowMinutes,
         keywords: kws,
+        priority: ch.priority ?? 0,
       })
     } finally {
       setSaving(null)
@@ -157,6 +196,7 @@ export default function SlackSettingsPage() {
   const TABS: { id: Tab; label: string }[] = [
     { id: 'connection', label: 'חיבור' },
     { id: 'channels', label: 'שיחות' },
+    { id: 'insights', label: 'תובנות' },
     { id: 'people', label: 'אנשים מסלאק' },
     { id: 'schedule', label: 'סריקה אוטומטית' },
   ]
@@ -194,6 +234,43 @@ export default function SlackSettingsPage() {
       {/* ── Connection tab ─────────────────────────────────────────── */}
       {tab === 'connection' && (
         <div className="space-y-4">
+          <div className="card p-4 space-y-2" data-testid="slack-ec2-sync-status">
+            <div className="flex items-center gap-2">
+              <span
+                className={`text-lg ${sync?.connected ? (sync.lastResult?.error ? 'text-amber-400' : 'text-green-400') : 'text-[#888]'}`}
+                aria-hidden
+              >
+                ●
+              </span>
+              <div className="flex-1 min-w-0">
+                <p className="font-semibold text-[#f0ede6]">
+                  {sync?.connected ? 'מחובר דרך השרת (הסשן שלך, בלי API)' : 'הסשן בשרת לא מחובר'}
+                </p>
+                <p className="text-xs text-[#888]" data-testid="slack-ec2-sync-last">
+                  {sync?.lastRunAt ? `סנכרון אחרון ${relativeTime(new Date(sync.lastRunAt).getTime())}` : 'עוד לא היה סנכרון'}
+                  {sync?.lastResult && !sync.lastResult.error && sync.lastResult.conversations != null
+                    ? ` · ${sync.lastResult.conversations} שיחות · ${sync.lastResult.stored ?? 0} הודעות חדשות`
+                    : ''}
+                </p>
+              </div>
+              <button
+                className="btn btn-ghost text-sm"
+                onClick={() => syncNowMut.mutate()}
+                disabled={!sync?.connected || syncNowMut.isPending}
+              >
+                {syncNowMut.isPending ? 'מסנכרן...' : 'סנכרן עכשיו'}
+              </button>
+            </div>
+            {sync?.lastResult?.error && (
+              <p className="text-xs text-amber-400" data-testid="slack-ec2-sync-error">הסנכרון האחרון נכשל: {sync.lastResult.error}</p>
+            )}
+            {!sync?.connected && sync?.connectorStatus === 'needs_login' && (
+              <p className="text-xs text-amber-400">הסשן פג. צריך להתחבר מחדש מהמק (התחברות SSO חד-פעמית).</p>
+            )}
+            <p className="text-xs text-[#555]">
+              השרת קורא כל 15 דקות את כל ההודעות הפרטיות, הקבוצות והערוצים שבמעקב, דרך הסשן של סלאק שנשמר אצלו. גם כשהמחשב כבוי.
+            </p>
+          </div>
           {connLoading ? (
             <p className="text-[#888] text-sm">טוען...</p>
           ) : viaCache ? (
@@ -201,7 +278,7 @@ export default function SlackSettingsPage() {
               <div className="flex items-center gap-2">
                 <span className={`text-lg ${cache?.stale ? 'text-amber-400' : 'text-green-400'}`}>●</span>
                 <div>
-                  <p className="font-semibold text-[#f0ede6]">מחובר דרך אפליקציית Slack במחשב (לא דרך API)</p>
+                  <p className="font-semibold text-[#f0ede6]">גיבוי: אפליקציית Slack במחשב</p>
                   <p className="text-xs text-[#888]" data-testid="slack-cache-heartbeat">
                     {cache?.lastIngestAt
                       ? `הגשר דיווח לאחרונה ${new Date(cache.lastIngestAt).toLocaleString('he-IL')}`
@@ -288,7 +365,7 @@ export default function SlackSettingsPage() {
           ) : (
             <>
               <div className="flex items-center justify-between mb-2">
-                <p className="text-xs text-[#555]">{channels.length} שיחות · הודעות פרטיות מופעלות כברירת מחדל, ערוצים רק אם כתבת או תייגו אותך</p>
+                <p className="text-xs text-[#555]">{channels.length} שיחות · הכול במעקב כברירת מחדל, חוץ מערוצים כלליים (general, announcements…)</p>
                 {connection?.connected && (
                   <button
                     className="btn btn-ghost text-xs"
@@ -326,8 +403,14 @@ export default function SlackSettingsPage() {
                     <div className="flex-1 min-w-0">
                       <p className="font-medium text-[#f0ede6] truncate">
                         {ch.kind === 'dm' ? '💬' : ch.kind === 'group_dm' ? '👥' : ch.isPrivate ? '🔒' : '#'} {ch.name}
+                        {(ch.priority ?? 0) > 0 && (
+                          <span className="pill text-[10px] py-0 ms-2">{PRIORITY_OPTIONS.find((p) => p.value === ch.priority)?.label}</span>
+                        )}
                       </p>
-                      {(ch.kind ?? 'channel') === 'channel' && <p className="text-xs text-[#888]">{ch.channelId}</p>}
+                      <p className="text-xs text-[#888]" data-testid="slack-channel-activity">
+                        {ch.messagesLast7d ? `${ch.messagesLast7d} הודעות ב-7 ימים` : 'אין הודעות ב-7 ימים'}
+                        {ch.lastActivityAt ? ` · פעילות אחרונה ${relativeTime(ch.lastActivityAt)}` : ''}
+                      </p>
                     </div>
                     <button
                       className="text-[#888] hover:text-[#f0ede6] text-xs px-2"
@@ -340,6 +423,19 @@ export default function SlackSettingsPage() {
                   {/* Expanded settings */}
                   {ch.expanded && (
                     <div className="border-t border-[#1a1a1a] p-3 space-y-3">
+                      {/* Priority — orders the Slack daily digest */}
+                      <label className="flex items-center gap-3 text-sm text-[#f0ede6]">
+                        <span className="whitespace-nowrap">עדיפות בסיכום</span>
+                        <select
+                          className="input text-xs !w-28 flex-none"
+                          value={ch.priority ?? 0}
+                          onChange={(e) => setChannelField(ch.channelId, 'priority', Number(e.target.value))}
+                        >
+                          {PRIORITY_OPTIONS.map((p) => (
+                            <option key={p.value} value={p.value}>{p.label}</option>
+                          ))}
+                        </select>
+                      </label>
                       {/* FOMO */}
                       <div className="flex items-center gap-3">
                         <Toggle
@@ -404,6 +500,79 @@ export default function SlackSettingsPage() {
               })}
             </>
           )}
+        </div>
+      )}
+
+      {/* ── Insights tab (like WhatsApp group insights) ────────────────── */}
+      {tab === 'insights' && (
+        <div className="card p-4 space-y-3" data-testid="slack-insights">
+          <p className="text-sm text-[#f0ede6]">תובנות על שיחה</p>
+          <p className="text-xs text-[#888]">סיכום, על מה מדברים, או תובנות מעמיקות על ערוץ, קבוצה או צ׳אט פרטי שבמעקב.</p>
+          <div className="flex gap-2 flex-wrap">
+            <select
+              aria-label="שיחה לתובנות"
+              className="input text-xs flex-1 min-w-[160px]"
+              value={insightChannel}
+              onChange={(e) => {
+                setInsightChannel(e.target.value)
+                setInsight(null)
+              }}
+            >
+              <option value="">בחר שיחה…</option>
+              {KIND_SECTIONS.map((section) => {
+                const rows = channelRows.filter((c) => !!c.enabled && (c.kind ?? 'channel') === section.kind)
+                if (rows.length === 0) return null
+                return (
+                  <optgroup key={section.kind} label={section.label}>
+                    {rows.map((c) => (
+                      <option key={c.channelId} value={c.channelId}>
+                        {(c.kind ?? 'channel') === 'channel' ? `#${c.name}` : c.name}
+                        {c.messagesLast7d ? ` · ${c.messagesLast7d}` : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                )
+              })}
+            </select>
+            <select
+              aria-label="טווח זמן לתובנות"
+              className="input text-xs !w-28 flex-none"
+              value={insightWindow}
+              onChange={(e) => {
+                setInsightWindow(e.target.value as InsightWindow)
+                setInsight(null)
+              }}
+            >
+              <option value="today">היום</option>
+              <option value="yesterday">אתמול</option>
+              <option value="24h">24 שעות</option>
+              <option value="7d">7 ימים</option>
+              <option value="30d">30 יום</option>
+            </select>
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            {(['summary', 'topics', 'style'] as InsightMode[]).map((mode) => (
+              <button
+                key={mode}
+                className="btn btn-ghost text-xs"
+                disabled={insightMut.isPending || !insightChannel}
+                onClick={() => {
+                  setInsight(null)
+                  insightMut.mutate({ channelId: insightChannel, window: insightWindow, mode })
+                }}
+              >
+                {mode === 'summary' ? 'סיכום' : mode === 'topics' ? 'על מה מדברים' : 'תובנות'}
+              </button>
+            ))}
+          </div>
+          {insightMut.isPending ? (
+            <p className="text-xs text-[#888]">מנתח את השיחה…</p>
+          ) : insight ? (
+            <div className="border-t border-[#1a1a1a] pt-3 space-y-2" data-testid="slack-insight-result">
+              <p className="text-xs text-[#888]">{insight.messageCount} הודעות בטווח שנבחר</p>
+              <p className="text-sm text-[#f0ede6] whitespace-pre-wrap leading-relaxed">{insight.text}</p>
+            </div>
+          ) : null}
         </div>
       )}
 

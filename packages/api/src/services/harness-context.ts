@@ -23,6 +23,8 @@ import {
   meetings,
   people,
   personEmailThreads,
+  personExternalIds,
+  slackMembers,
   slackMessages,
   slackChannels,
   voiceRecordings,
@@ -493,6 +495,8 @@ export async function indexHarnessWorld(db: Db, options: IndexOptions = {}): Pro
         text: slackMessages.text,
         ts: slackMessages.ts,
         channelName: slackChannels.name,
+        channelKind: slackChannels.kind,
+        memberIds: slackChannels.memberIds,
       })
       .from(slackMessages)
       .leftJoin(slackChannels, eq(slackChannels.channelId, slackMessages.channelId))
@@ -500,16 +504,53 @@ export async function indexHarnessWorld(db: Db, options: IndexOptions = {}): Pro
       .orderBy(desc(slackMessages.ts))
       .limit(SCOPE_LIMIT)
 
+    // Slack users linked to People, and the owner's own ids — so a message attaches to a person
+    // the way WhatsApp does (slack-ec2-sync-whatsapp-parity §D).
+    const slackLinks = (await db
+      .select({ externalId: personExternalIds.externalId, personId: personExternalIds.personId })
+      .from(personExternalIds)
+      .where(eq(personExternalIds.provider, 'slack'))) as { externalId: string; personId: string }[]
+    const personBySlackUser = new Map<string, string>(slackLinks.map((r) => [r.externalId, r.personId]))
+    const selfRows = (await db.select({ userId: slackMembers.userId }).from(slackMembers).where(sql`${slackMembers.isSelf} = 1`)) as { userId: string }[]
+    const slackSelf = new Set<string>(selfRows.map((r) => r.userId))
+
     for (const m of channelRows) {
+      const kind = m.channelKind === 'dm' || m.channelKind === 'group_dm' ? m.channelKind : 'channel'
+      const fromMe = slackSelf.has(m.userId)
       nodes.push({
         id: nodeId('slack_signal', m.id),
         kind: 'slack_signal',
         entityId: m.id,
-        label: m.channelName ? `#${m.channelName} · ${m.userName}` : m.userName,
+        label: kind === 'channel' && m.channelName ? `#${m.channelName} · ${m.userName}` : m.channelName ? `${m.channelName} · ${m.userName}` : m.userName,
         summary: truncate(m.text, 160),
-        attrs: { channel: 'channel', channelId: m.channelId, channelName: m.channelName, userId: m.userId },
+        attrs: { channel: kind, channelId: m.channelId, channelName: m.channelName, userId: m.userId, fromMe },
         occurredAt: new Date(m.ts).toISOString(),
       })
+      // The author, and for a DM the counterpart too (my own message in a DM is about them).
+      const linked = new Set<string>()
+      const author = personBySlackUser.get(m.userId)
+      if (author && !fromMe) linked.add(author)
+      if (kind === 'dm') {
+        let ids: string[] = []
+        try {
+          ids = JSON.parse(m.memberIds ?? '[]') as string[]
+        } catch {
+          ids = []
+        }
+        for (const id of ids) {
+          const p = personBySlackUser.get(String(id))
+          if (p && !slackSelf.has(String(id))) linked.add(p)
+        }
+      }
+      for (const personId of linked) {
+        edges.push({
+          fromId: nodeId('person', personId),
+          toId: nodeId('slack_signal', m.id),
+          kind: 'MENTIONED_IN',
+          occurredAt: new Date(m.ts).toISOString(),
+          attrs: { channel: kind, fromMe },
+        })
+      }
     }
     byScope.slack = channelRows.length
   }
