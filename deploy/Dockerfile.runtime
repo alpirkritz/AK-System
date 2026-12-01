@@ -57,6 +57,19 @@ COPY packages/types/package.json ./packages/types/
 
 RUN pnpm install --frozen-lockfile
 
+# jemalloc instead of glibc malloc. Measured on the 1 GB EC2 (2026-12-01): V8 heap was
+# only ~170 MB, but glibc's main-arena [heap] had grown to ~660 MB of freed-but-retained
+# native memory, almost all of it pushed to swap — the cause of the constant swap I/O.
+# jemalloc returns freed pages to the OS (decay below). Installed after `pnpm install`
+# so the dependency layer stays cached. Chromium (bank scrape) ships its own allocator,
+# so the preload is inert there.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends libjemalloc2 \
+  && rm -rf /var/lib/apt/lists/* \
+  && ln -s "$(ls /usr/lib/*/libjemalloc.so.2 | head -1)" /usr/local/lib/libjemalloc.so.2
+ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
+ENV MALLOC_CONF=background_thread:true,dirty_decay_ms:2000,muzzy_decay_ms:0
+
 COPY packages ./packages
 COPY apps/web ./apps/web
 
