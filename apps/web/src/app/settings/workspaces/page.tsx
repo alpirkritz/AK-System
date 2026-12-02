@@ -5,6 +5,7 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { Pencil, Trash2 } from 'lucide-react'
 import { trpc } from '@/lib/trpc'
+import { OrgChartPanel } from '@/components/settings/OrgChartPanel'
 import { workspaceKindLabel } from '@/components/people/affiliations'
 import dynamic from 'next/dynamic'
 const WorkspaceModal = dynamic(
@@ -154,6 +155,9 @@ export default function WorkspacesSettingsPage() {
       />
 
       <WorldScopePanel />
+
+      <OrgChartPanel />
+
       <PeopleNotionSources />
     </div>
   )

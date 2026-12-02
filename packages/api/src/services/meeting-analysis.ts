@@ -3,6 +3,7 @@
  * Extracts mood, subtext, kaizen feedback, and action items from conversations.
  */
 
+import { orgPromptBlock } from './org-chart'
 import { GoogleGenerativeAI, type GenerationConfig } from '@google/generative-ai'
 import { omitSelfParticipants, ownerIdentityPrompt } from './self-person'
 import {
@@ -232,7 +233,7 @@ function candidatesBlock(candidates: AnalysisCandidate[] | undefined): string {
   return `\n\nPEOPLE IN THIS CONVERSATION (People records chosen before the recording):\n${lines.join('\n')}\n\nNAME RULE: whenever the conversation refers to one of these people in any form — first name only, nickname, the other script (e.g. "עומרי" means "Omri Ben Simon"), or a speaker line already carrying their name — write their exact canonical "name" from this list in participants[].name / actionItems[].owner, and fill personId with their id. Put the form the conversation used in spokenAs / ownerSpokenAs when it differs. Never invent people who are not on this list. Someone who is not on the list keeps the name as spoken, with personId null.`
 }
 
-function buildAnalysisPrompt(options: AnalyzeTranscriptOptions): string {
+function buildAnalysisPrompt(options: AnalyzeTranscriptOptions, orgBlock = ''): string {
   const { transcriptText, meetingTitle, meetingDate, participantNames, projectName, knownPeople, candidates } = options
 
   const participantsNote = participantNames?.length
@@ -259,7 +260,7 @@ function buildAnalysisPrompt(options: AnalyzeTranscriptOptions): string {
     ? `\n\nCONTEXT (confirmed before recording started):\n${contextLines.join('\n')}\n\nUse this context to enrich attribution and action-item ownership. Do NOT hard-assign speaker labels to names — speaker identification is handled separately.`
     : ''
 
-  return `${ownerIdentityPrompt()}
+  return `${ownerIdentityPrompt()}${orgBlock}
 
 You are a conversation analyst. Analyze the following meeting transcript and provide deep qualitative insights.
 
@@ -340,7 +341,10 @@ export async function analyzeTranscript(options: AnalyzeTranscriptOptions): Prom
     },
   })
 
-  const prompt = buildAnalysisPrompt(options)
+  const orgBlock = await orgPromptBlock(
+    [options.meetingTitle, ...(options.participantNames ?? []), ...(options.candidates ?? []).flatMap((c) => [c.name, ...(c.aliases ?? [])]), options.transcriptText].join('\n'),
+  )
+  const prompt = buildAnalysisPrompt(options, orgBlock)
 
   try {
     const result = await model.generateContent(prompt)

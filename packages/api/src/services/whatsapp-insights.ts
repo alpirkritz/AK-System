@@ -3,6 +3,7 @@
  * Self-contained (mirrors feed-summarizer.ts) so tRPC procedures can call it
  * directly. Only runs when GEMINI_API_KEY is set.
  */
+import { orgPromptBlock } from './org-chart'
 import { GoogleGenerativeAI, type GenerationConfig } from '@google/generative-ai'
 import { getDefaultTimezone } from '../lib/calendar-dates'
 import { QUIET_DAY_BODY } from './whatsapp-summary-clusters'
@@ -172,8 +173,10 @@ export async function generateCrossGroupDigest(
     })
     .join('\n\n')
 
+  const orgBlock = await orgPromptBlock(blocks)
   const prompt = [
     ownerIdentityPrompt(),
+    ...(orgBlock ? [orgBlock] : []),
     rangeLabel
       ? `You are giving the user a single briefing about their WhatsApp groups for exactly this period: ${rangeLabel} (Israel local time, timestamps shown as DD.MM, HH:MM). Only describe what happened in this period.`
       : 'You are giving the user a single briefing answering "what is happening right now in my WhatsApp groups".',
@@ -253,8 +256,10 @@ export async function generateClusterSummary(
     .map((g) => `=== קבוצה: ${g.name} (${g.messages.length} הודעות) ===\n${formatLines(g.messages.slice(-120))}`)
     .join('\n\n')
 
+  const orgBlock = await orgPromptBlock(blocks)
   const prompt = [
     ownerIdentityPrompt(),
+    ...(orgBlock ? [orgBlock] : []),
     `A friend is briefing the user about several related WhatsApp groups that belong to the cluster "${clusterName}".`,
     'Write in natural spoken Hebrew (unless most messages are in English).',
     'Sound like a friend over coffee — not a report, no bullet points, no labels like "נושא:".',
@@ -336,7 +341,7 @@ export function parseFreeformDigestText(raw: string): string {
 export function buildDailyDigestPrompt(
   instructions: string,
   groups: DailyDigestGroupPrompt[],
-  options?: { contract?: DigestPromptContract },
+  options?: { contract?: DigestPromptContract; orgBlock?: string },
 ): string {
   const withMessages = groups.filter((g) => g.messages.length > 0)
   const priorityLabel = (p: number) => (p >= 2 ? 'קריטי' : p === 1 ? 'חשוב' : 'רגיל')
@@ -353,6 +358,7 @@ export function buildDailyDigestPrompt(
     instructions.trim(),
     '',
     ownerIdentityPrompt(),
+    ...(options?.orgBlock ? [options.orgBlock] : []),
     '',
     contract,
     '',
@@ -378,7 +384,8 @@ export async function generateDailyDigestModel(
 
   const contract = options?.contract === 'freeform' ? 'freeform' : 'json'
   const model = getModel()
-  const prompt = buildDailyDigestPrompt(instructions, withMessages, { contract })
+  const orgBlock = await orgPromptBlock(withMessages.map((g) => g.messages.map((m) => (m as { text?: string }).text ?? '').join('\n')).join('\n'))
+  const prompt = buildDailyDigestPrompt(instructions, withMessages, { contract, orgBlock })
   const result = await model.generateContent(prompt)
   const raw = stripModelFence(result.response.text())
 

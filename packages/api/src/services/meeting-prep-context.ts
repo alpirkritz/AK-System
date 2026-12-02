@@ -12,6 +12,7 @@ import { localTodayIso } from '../lib/calendar-dates'
 import { systemMeetingSummaries, type SystemMeetingSummary } from './meeting-summaries'
 import { meetingPrepRelationship } from './person-context'
 import { listOpenInsights } from './harness-reasoner'
+import { orgLinesForPeople } from './org-chart'
 
 type Db = ReturnType<typeof getDb>
 
@@ -161,6 +162,8 @@ export async function meetingPrepBundle(db: Db, lookup: MeetingPrepLookup): Prom
       basedOn: i.sources.map((s) => `${s.kind}: ${s.label}`),
     }))
 
+  const orgLines = await orgLinesForPeople(db, attendees.map((p) => p.id), (meeting as { workspaceId?: string | null } | null)?.workspaceId ?? null).catch(() => [] as string[])
+
   return {
     found: !!meeting,
     meeting: {
@@ -176,7 +179,7 @@ export async function meetingPrepBundle(db: Db, lookup: MeetingPrepLookup): Prom
     relatedOpenTasks: relatedOpenTasks.slice(0, MAX_TASKS),
     previousMeetings,
     linkedMeetings,
-    relationshipLines: relationship?.lines ?? [],
+    relationshipLines: [...(relationship?.lines ?? []), ...orgLines],
     harnessInsights,
   }
 }

@@ -19,7 +19,7 @@ import {
 import { formatNotionContextForPrompt, getNotionContext } from './notion'
 import { getMemoryPromptBlock } from './agent-memory'
 import type { AgentNotifyChannel } from './agent-notifications'
-import { getAgentCalendarScopePromptBlock, getDefaultTimezone, localTodayIso, getAgentCalendarContext, formatAgentCalendarContextForPrompt, ownerIdentityPrompt, buildHarnessHeader, buildOwnerProfileBlock, buildEpisodesBlock, recordEpisode } from '@ak-system/api'
+import { getAgentCalendarScopePromptBlock, getDefaultTimezone, localTodayIso, getAgentCalendarContext, formatAgentCalendarContextForPrompt, ownerIdentityPrompt, buildHarnessHeader, buildOwnerProfileBlock, buildEpisodesBlock, recordEpisode, orgPromptBlock } from '@ak-system/api'
 import { createRunLogger, type AgentRunLogData } from './agent-run-log'
 import { randomBytes } from 'node:crypto'
 
@@ -312,6 +312,11 @@ async function buildSystemInstruction(
     // Inject walk-in card format on ALL channels (web + WhatsApp + Telegram + cron)
     parts.push(getMeetingPrepNotionParityOverride(), '')
   }
+
+  // Org chart(s) loaded for a world (Dragontail …). After the position-based Hugo splice
+  // above would shift indices, so it is appended here, before the agent card.
+  const orgBlock = await orgPromptBlock('', { requireMention: false })
+  if (orgBlock.trim()) parts.push(orgBlock.trim(), '')
 
   parts.push(
     '---',

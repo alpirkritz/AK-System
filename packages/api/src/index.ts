@@ -40,6 +40,7 @@ import { cfoRouter } from './routers/cfo'
 import { harnessRouter } from './routers/harness'
 import { slackRouter } from './routers/slack'
 import { connectorsRouter } from './routers/connectors'
+import { orgChartRouter } from './routers/org-chart'
 
 export type { Context, AuthSession } from './trpc'
 export { createContext } from './trpc'
@@ -225,6 +226,7 @@ export {
   omitSelfParticipants,
   ownerIdentityPrompt,
 } from './services/self-person'
+export { orgPromptBlock, orgLinesForPeople, buildOrgContext, importOrgChart, loadOrgChart } from './services/org-chart'
 export { formatAnalysisMessage } from './services/analysis-message'
 export { notifyAnalysisOnWhatsApp } from './services/analysis-whatsapp'
 export {
@@ -406,6 +408,7 @@ export const appRouter = router({
   harness: harnessRouter,
   slack: slackRouter,
   connectors: connectorsRouter,
+  orgChart: orgChartRouter,
 })
 
 export type AppRouter = typeof appRouter

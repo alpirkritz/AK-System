@@ -2,6 +2,7 @@
  * WhatsApp 1:1 capture for allowlisted people: which JIDs the bridge may forward, what the ingest
  * stores, nightly summaries with proposed commitments, and DM retention.
  */
+import { orgPromptBlock } from './org-chart'
 import { and, asc, desc, eq, gt, inArray, lt, lte, sql } from 'drizzle-orm'
 import {
   commitments,
@@ -373,8 +374,10 @@ async function classifyMessagesWithModel(
     options.rejected?.length
       ? ['', 'REJECTED — do not return these tasks or any rephrasing of them:', ...options.rejected.map((r) => `- ${r}`)]
       : []
+  const orgBlock = await orgPromptBlock(messages.map((m) => m.text).join('\n'))
   const prompt = [
     ownerIdentityPrompt(),
+    ...(orgBlock ? [orgBlock] : []),
     'Read this WhatsApp conversation (Hebrew, unless it is mostly English).',
     'speaker "אני" is Alpir Kritzler. owner "me" means he must act.',
     'Return only commitments that are still standing at the end of the thread.',
@@ -504,8 +507,10 @@ export async function generateDmDigest(personName: string, messages: DmPromptMes
     .slice(-80)
     .map((m) => `[${m.id}] ${new Date(m.ts).toISOString().slice(0, 16).replace('T', ' ')} ${m.fromMe ? 'אני' : personName}: ${m.text}`)
     .join('\n')
+  const orgBlock = await orgPromptBlock(`${personName}\n${messages.map((m) => m.text).join('\n')}`)
   const prompt = [
     ownerIdentityPrompt(),
+    ...(orgBlock ? [orgBlock] : []),
     `Summarize Alpir Kritzler's private WhatsApp chat with ${personName}. "אני" in the transcript is Alpir, not another person.`,
     'Write Hebrew (unless the chat is mostly English). 2-4 plain sentences: what was discussed and where it stands.',
     'Then list commitments: something one side said they would do, or was asked to do and agreed to.',

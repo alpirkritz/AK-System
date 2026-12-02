@@ -174,6 +174,13 @@ export const personWorkspaces = sqliteTable('person_workspaces', {
   /** Org-chart line inside this workspace only */
   reportsToPersonId: text('reports_to_person_id').references(() => people.id, { onDelete: 'set null' }),
   notes: text('notes'),
+  /** Org-chart facts inside this world (a person can differ per world) */
+  title: text('title'),
+  location: text('location'),
+  /** fte | contractor */
+  employmentType: text('employment_type'),
+  /** Owner's personal emphasis about this person — read by Hugo and summaries */
+  stakeholderNotes: text('stakeholder_notes'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({
