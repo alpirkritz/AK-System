@@ -10,9 +10,9 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native'
+import { Text } from '../../components/Text'
 import type { AppNotification } from '../../lib/api'
 import {
   archiveAllNotifications,
@@ -376,12 +376,28 @@ export default function NotificationsScreen() {
           <Text style={styles.emptyIcon}>🔔</Text>
           <Text style={styles.emptyText}>אין התראות כרגע</Text>
           <Text style={styles.emptyHint}>כשתגיע התראה חדשה — היא תופיע כאן</Text>
+          <Pressable
+            onPress={() => router.push('/settings/notifications' as Href)}
+            style={styles.settingsLink}
+            accessibilityRole="link"
+          >
+            <Text style={styles.settingsLinkText}>הגדרות נוטיפיקציות</Text>
+          </Pressable>
         </View>
       ) : (
         <FlatList
           data={items}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.list}
+          ListFooterComponent={
+            <Pressable
+              onPress={() => router.push('/settings/notifications' as Href)}
+              style={styles.settingsLink}
+              accessibilityRole="link"
+            >
+              <Text style={styles.settingsLinkText}>הגדרות נוטיפיקציות</Text>
+            </Pressable>
+          }
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -520,6 +536,8 @@ export default function NotificationsScreen() {
 }
 
 const styles = StyleSheet.create({
+  settingsLink: { minHeight: 44, alignSelf: 'center', justifyContent: 'center', paddingHorizontal: 16, marginTop: 8 },
+  settingsLinkText: { color: colors.accent, fontSize: 13, writingDirection: 'rtl' },
   container: {
     flex: 1,
     backgroundColor: colors.bg,
@@ -787,7 +805,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.gold,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: 10,
+    borderRadius: 8,
     minHeight: 44,
     justifyContent: 'center',
   },
@@ -799,7 +817,7 @@ const styles = StyleSheet.create({
   ghostBtn: {
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: 10,
+    borderRadius: 8,
     minHeight: 44,
     justifyContent: 'center',
   },

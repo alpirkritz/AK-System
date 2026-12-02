@@ -7,29 +7,35 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from 'react-native'
+import { Text, TextInput } from '../../components/Text'
 import DateTimePicker, {
   type DateTimePickerEvent,
 } from '@react-native-community/datetimepicker'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { KeyboardSafe } from '../../components/KeyboardSafe'
+import { OptionPickerSheet } from '../../components/OptionPickerSheet'
 import { useAuth } from '../../lib/auth'
 import {
   createTask,
+  fetchMeetings,
   fetchPeople,
+  fetchProjects,
   fetchSelfPerson,
   fetchTask,
   fetchWorkspaces,
   updateTask,
+  type MobileMeeting,
   type MobilePerson,
+  type MobileProject,
   type MobileWorkspace,
   type TaskInput,
 } from '../../lib/data'
+import { createTrpcClient } from '../../lib/trpc'
 import {
   colors,
+  radius,
   PRIORITY_COLOR,
   PRIORITY_LABEL,
   STATUS_COLOR,
@@ -109,10 +115,43 @@ export default function TaskDetailScreen() {
   const [assigneeSearch, setAssigneeSearch] = useState('')
   const [meetingId, setMeetingId] = useState<string | null>(null)
   const [projectId, setProjectId] = useState<string | null>(null)
+  const [projects, setProjects] = useState<MobileProject[]>([])
+  const [meetings, setMeetings] = useState<MobileMeeting[]>([])
+  const [relatedIds, setRelatedIds] = useState<string[]>([])
+  /** Related people as loaded; `null` until known, so a failed load never wipes them on save. */
+  /** An existing task's fields arrived. Saving an unloaded form would overwrite the real task. */
+  const [taskLoaded, setTaskLoaded] = useState(false)
+  const [loadedRelatedIds, setLoadedRelatedIds] = useState<string[] | null>(isNew ? [] : null)
+  const [openPicker, setOpenPicker] = useState<'project' | 'meeting' | 'related' | null>(null)
 
   const selectedWorkspace = workspaces.find((w) => w.id === workspaceId)
   const willCreateInNotion = isNew && (selectedWorkspace?.notionDatabases?.length ?? 0) > 0
   const assignee = people.find((p) => p.id === assigneeId) ?? null
+  const project = projects.find((p) => p.id === projectId) ?? null
+  const meeting = meetings.find((m) => m.id === meetingId) ?? null
+  const projectOptions = useMemo(
+    () => projects.map((p) => ({ id: p.id, label: p.name })),
+    [projects],
+  )
+  // Newest first, like the web's "פגישה קשורה" select.
+  const meetingOptions = useMemo(
+    () =>
+      [...meetings]
+        .filter((m) => m.date && !m.date.startsWith('9999'))
+        .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+        .map((m) => ({ id: m.id, label: m.title, meta: formatDateLabel(m.date.slice(0, 10)) })),
+    [meetings],
+  )
+  const relatedOptions = useMemo(
+    () =>
+      people
+        .filter((p) => p.id !== selfPersonId)
+        .map((p) => ({ id: p.id, label: p.name, meta: p.company })),
+    [people, selfPersonId],
+  )
+  const relatedNames = relatedIds
+    .map((pid) => people.find((p) => p.id === pid)?.name)
+    .filter((name): name is string => Boolean(name))
 
   const load = useCallback(async () => {
     if (!token) return
@@ -126,13 +165,17 @@ export default function TaskDetailScreen() {
       // The owner may not be in `people.list` yet on a fresh install.
       setPeople(contacts.some((p) => p.id === self.id) ? contacts : [self, ...contacts])
       setSelfPersonId(self.id)
+      // Pickers are optional context: a failure here must not block the form.
+      void fetchProjects(token).then(setProjects).catch(() => {})
+      void fetchMeetings(token).then(setMeetings).catch(() => {})
       if (isNew) {
         // Apply pre-fill from query params
         if (titleParam) setTitle(titleParam)
         if (priorityParam && ['high', 'medium', 'low'].includes(priorityParam)) {
           setPriority(priorityParam as 'high' | 'medium' | 'low')
         }
-        if (dueDateParam) setDueDate(dueDateParam)
+        // New tasks default to today, like the web form.
+        setDueDate(dueDateParam || toDateInput(new Date()))
         if (assigneeIdParam) setAssigneeId(assigneeIdParam)
         else setAssigneeId(self.id) // Default to self if no assignee specified
         if (meetingIdParam) setMeetingId(meetingIdParam)
@@ -146,11 +189,23 @@ export default function TaskDetailScreen() {
           return
         }
         setTitle(task.title)
+        setTaskLoaded(true)
         setStatus(task.status ?? (task.done ? 'done' : 'not_started'))
         setPriority(task.priority)
         setDueDate(task.dueDate ? task.dueDate.slice(0, 10) : '')
         setWorkspaceId(task.workspaceId ?? null)
         setAssigneeId(task.assigneeId ?? null)
+        // Keep the task's links: the save payload sends both, and the server
+        // clears whatever arrives as null.
+        setMeetingId(task.meetingId ?? null)
+        setProjectId(task.projectId ?? null)
+        try {
+          const ids = (await createTrpcClient(token).tasks.getTaskPeople.query({ id })) as string[]
+          setRelatedIds(ids)
+          setLoadedRelatedIds(ids)
+        } catch {
+          setLoadedRelatedIds(null)
+        }
         setNotionHint(task.source === 'notion' && Boolean(task.notionPageId))
       }
     } catch (err) {
@@ -201,7 +256,7 @@ export default function TaskDetailScreen() {
   }
 
   const onSave = async () => {
-    if (!token) return
+    if (!token || (!isNew && !taskLoaded)) return
     const trimmed = title.trim()
     if (!trimmed) {
       setError('צריך כותרת למשימה')
@@ -223,8 +278,16 @@ export default function TaskDetailScreen() {
       // owner failed, omitting the key lets the server apply its own default
       // rather than silently creating an unassigned task.
       if (assigneeId !== null || selfPersonId !== null) payload.assigneeId = assigneeId
+      const saveRelated = async (taskId: string | undefined) => {
+        if (!taskId || loadedRelatedIds === null) return
+        const before = [...loadedRelatedIds].sort().join(',')
+        const after = [...relatedIds].sort().join(',')
+        if (before === after) return
+        await createTrpcClient(token).tasks.setTaskPeople.mutate({ taskId, personIds: relatedIds })
+      }
       if (isNew) {
         const result = await createTask(token, payload)
+        await saveRelated((result as { id?: string }).id)
         if (result.notionSync && !result.notionSync.ok) {
           setError('המשימה נשמרה, אבל לא נוצרה ב-Notion')
           setSaving(false)
@@ -234,6 +297,7 @@ export default function TaskDetailScreen() {
         }
       } else if (id) {
         const result = await updateTask(token, id, payload)
+        await saveRelated(id)
         if (result.notionSync && !result.notionSync.ok) {
           setError('נשמר מקומית, אבל העדכון ל-Notion נכשל')
           setSaving(false)
@@ -254,6 +318,22 @@ export default function TaskDetailScreen() {
     return (
       <View style={styles.center}>
         <ActivityIndicator color={colors.accent} />
+      </View>
+    )
+  }
+
+  if (!isNew && !taskLoaded) {
+    return (
+      <View style={styles.center}>
+        <Text style={styles.error}>{error ?? 'טעינה נכשלה'}</Text>
+        <Pressable
+          onPress={() => void load()}
+          style={styles.retryBtn}
+          accessibilityRole="button"
+          accessibilityLabel="נסה שוב"
+        >
+          <Text style={styles.headerAction}>נסה שוב</Text>
+        </Pressable>
       </View>
     )
   }
@@ -338,6 +418,22 @@ export default function TaskDetailScreen() {
           >
             <Text style={[styles.dateText, !assignee && styles.datePlaceholder]}>
               {assignee ? (assignee.id === selfPersonId ? 'אני' : assignee.name) : 'ללא אחראי'}
+            </Text>
+          </Pressable>
+
+          <Text style={styles.label}>אנשים קשורים</Text>
+          <Pressable
+            onPress={() => setOpenPicker('related')}
+            style={[styles.input, styles.assigneeField]}
+            disabled={loadedRelatedIds === null}
+            accessibilityRole="button"
+            accessibilityLabel="בחר אנשים קשורים"
+          >
+            <Text
+              style={[styles.dateText, relatedNames.length === 0 && styles.datePlaceholder]}
+              numberOfLines={2}
+            >
+              {relatedNames.length > 0 ? relatedNames.join(', ') : 'ללא'}
             </Text>
           </Pressable>
 
@@ -446,9 +542,33 @@ export default function TaskDetailScreen() {
             </Pressable>
           ) : null}
 
+          <Text style={styles.label}>פרויקט</Text>
+          <Pressable
+            onPress={() => setOpenPicker('project')}
+            style={[styles.input, styles.assigneeField]}
+            accessibilityRole="button"
+            accessibilityLabel={project ? `פרויקט ${project.name}` : 'בחר פרויקט'}
+          >
+            <Text style={[styles.dateText, !project && styles.datePlaceholder]} numberOfLines={1}>
+              {project ? project.name : projectId ? 'פרויקט מקושר' : 'ללא פרויקט'}
+            </Text>
+          </Pressable>
+
+          <Text style={styles.label}>פגישה קשורה</Text>
+          <Pressable
+            onPress={() => setOpenPicker('meeting')}
+            style={[styles.input, styles.assigneeField]}
+            accessibilityRole="button"
+            accessibilityLabel={meeting ? `פגישה ${meeting.title}` : 'בחר פגישה'}
+          >
+            <Text style={[styles.dateText, !meeting && styles.datePlaceholder]} numberOfLines={1}>
+              {meeting ? meeting.title : meetingId ? 'פגישה מקושרת' : 'ללא פגישה'}
+            </Text>
+          </Pressable>
+
           {workspaces.length > 0 ? (
             <>
-              <Text style={styles.label}>מקור</Text>
+              <Text style={styles.label}>עולם</Text>
               <View style={styles.chips}>
                 <Pressable
                   onPress={() => setWorkspaceId(null)}
@@ -503,6 +623,38 @@ export default function TaskDetailScreen() {
           </Pressable>
         </ScrollView>
       </KeyboardSafe>
+
+      <OptionPickerSheet
+        visible={openPicker === 'project'}
+        title="פרויקט"
+        options={projectOptions}
+        selected={projectId ? [projectId] : []}
+        noneLabel="ללא פרויקט"
+        searchPlaceholder="חיפוש פרויקט…"
+        onChange={(ids) => setProjectId(ids[0] ?? null)}
+        onClose={() => setOpenPicker(null)}
+      />
+      <OptionPickerSheet
+        visible={openPicker === 'meeting'}
+        title="פגישה קשורה"
+        options={meetingOptions}
+        selected={meetingId ? [meetingId] : []}
+        noneLabel="ללא פגישה"
+        searchPlaceholder="חיפוש פגישה…"
+        onChange={(ids) => setMeetingId(ids[0] ?? null)}
+        onClose={() => setOpenPicker(null)}
+      />
+      <OptionPickerSheet
+        visible={openPicker === 'related'}
+        title="אנשים קשורים"
+        options={relatedOptions}
+        selected={relatedIds}
+        multiple
+        searchPlaceholder="חיפוש איש קשר…"
+        emptyText="לא נמצא איש קשר"
+        onChange={setRelatedIds}
+        onClose={() => setOpenPicker(null)}
+      />
 
       <Modal
         visible={assigneePickerOpen}
@@ -585,19 +737,19 @@ const styles = StyleSheet.create({
   headerAction: { color: colors.accent, fontSize: 16, fontWeight: '600', paddingHorizontal: 8 },
   headerActionDisabled: { color: colors.textMuted },
   label: {
-    color: colors.textMuted,
-    fontSize: 13,
+    color: colors.textFaint,
+    fontSize: 12,
     textAlign: 'right',
     writingDirection: 'rtl',
     marginTop: 12,
   },
   input: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceHover,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    borderRadius: radius.input,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
     color: colors.text,
     fontSize: 16,
     minHeight: 48,
@@ -622,9 +774,9 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   modalCard: {
-    backgroundColor: colors.surfaceCard,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: radius.sheet,
+    borderTopRightRadius: radius.sheet,
     padding: 20,
     paddingBottom: 32,
     gap: 10,
@@ -728,11 +880,12 @@ const styles = StyleSheet.create({
   saveBtn: {
     marginTop: 24,
     backgroundColor: colors.accent,
-    borderRadius: 14,
+    borderRadius: radius.button,
     minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },
   saveBtnDisabled: { opacity: 0.45 },
-  saveBtnText: { color: colors.bg, fontSize: 16, fontWeight: '700' },
+  retryBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
+  saveBtnText: { color: colors.bg, fontSize: 15, fontWeight: '600' },
 })

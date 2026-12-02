@@ -62,3 +62,56 @@ describe('groupTasksByDueState', () => {
     expect(groups.map((group) => group.key)).toEqual(['upcoming'])
   })
 })
+
+import {
+  DEFAULT_TASKS_PAGE_SORT,
+  parseTaskSortPref,
+  sortTasksBy,
+} from './sort-tasks'
+
+describe('sortTasksBy', () => {
+  const tasks = [
+    { id: 'a', priority: 'low', dueDate: '2026-01-05', status: 'in_progress', createdAt: '2026-01-01' },
+    { id: 'b', priority: 'high', dueDate: null, status: 'not_started', createdAt: '2026-01-03' },
+    { id: 'c', priority: 'high', dueDate: '2026-01-02', status: 'blocked', createdAt: '2026-01-02' },
+    { id: 'd', priority: 'medium', dueDate: '2026-01-09', status: 'pending', createdAt: '2026-01-04' },
+  ]
+  const ids = (list: { id: string }[]) => list.map((t) => t.id).join('')
+
+  it('sorts by priority then nearest due date (web tasks-page default)', () => {
+    expect(ids(sortTasksBy(tasks, DEFAULT_TASKS_PAGE_SORT))).toBe('cbda')
+  })
+
+  it('sorts by nearest due date with undated tasks last', () => {
+    expect(ids(sortTasksBy(tasks, { primary: 'due_asc', thenBy: 'none' }))).toBe('cadb')
+  })
+
+  it('keeps undated tasks last when sorting by farthest due date', () => {
+    expect(ids(sortTasksBy(tasks, { primary: 'due_desc', thenBy: 'none' }))).toBe('dacb')
+  })
+
+  it('sorts by workflow status and by newest first', () => {
+    expect(ids(sortTasksBy(tasks, { primary: 'status_workflow', thenBy: 'none' }))).toBe('bdac')
+    expect(ids(sortTasksBy(tasks, { primary: 'created_desc', thenBy: 'none' }))).toBe('dbca')
+  })
+
+  it('does not mutate the input', () => {
+    const copy = [...tasks]
+    sortTasksBy(tasks, { primary: 'priority_low', thenBy: 'due_asc' })
+    expect(tasks).toEqual(copy)
+  })
+})
+
+describe('parseTaskSortPref', () => {
+  it('reads a valid server pref', () => {
+    expect(parseTaskSortPref({ primary: 'due_asc', thenBy: 'priority_high' }, DEFAULT_TASKS_PAGE_SORT)).toEqual({
+      primary: 'due_asc',
+      thenBy: 'priority_high',
+    })
+  })
+  it('falls back on missing or unknown values', () => {
+    expect(parseTaskSortPref(undefined, DEFAULT_TASKS_PAGE_SORT)).toEqual(DEFAULT_TASKS_PAGE_SORT)
+    expect(parseTaskSortPref({ primary: 'nope' }, DEFAULT_TASKS_PAGE_SORT)).toEqual(DEFAULT_TASKS_PAGE_SORT)
+    expect(parseTaskSortPref({ primary: 'due_asc', thenBy: 'x' }, DEFAULT_TASKS_PAGE_SORT).thenBy).toBe('none')
+  })
+})

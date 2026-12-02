@@ -1,5 +1,6 @@
 import { useRouter } from 'expo-router'
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Alert, Pressable, StyleSheet, View } from 'react-native'
+import { Text } from '../components/Text'
 import { Avatar } from '../components/Avatar'
 import { API_URL, unregisterFcmPushToken } from '../lib/api'
 import { useAuth } from '../lib/auth'
@@ -63,7 +64,7 @@ const styles = StyleSheet.create({
   email: { color: colors.textMuted, fontSize: 15, textAlign: 'center' },
   button: {
     backgroundColor: colors.surface,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.border,
     paddingVertical: 14,

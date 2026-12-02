@@ -1,28 +1,14 @@
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native'
+import { Text } from './Text'
 import { colors } from '../lib/theme'
 import { createTrpcClient } from '../lib/trpc'
 import { useAuth } from '../lib/auth'
 import { useState, useEffect, useCallback, memo } from 'react'
-import { useRouter } from 'expo-router'
+import { useRouter, type Href } from 'expo-router'
 import { BatchTaskModal } from './BatchTaskModal'
-
-// Copy of the helper from packages/api - keep in sync
-function derivePriorityFromContext(content: string): 'high' | 'medium' | 'low' {
-  const lower = content.toLowerCase()
-  const urgentKeywords = [
-    'דחוף',
-    'urgent',
-    'asap',
-    'היום',
-    'עכשיו',
-    'מיידי',
-    'critical',
-    'today',
-    'now',
-    'immediately',
-  ]
-  return urgentKeywords.some((kw) => lower.includes(kw)) ? 'high' : 'medium'
-}
+import { createTask, fetchPeople, fetchSelfPerson } from '../lib/data'
+import { linkActionItemTasks } from '../lib/data-meetings'
+import { derivePriorityFromContext, matchTaskAssigneeId, pendingActionItems } from '../lib/meeting-form'
 
 type AnalysisParticipant = {
   name: string
@@ -33,6 +19,8 @@ type AnalysisActionItem = {
   content: string
   owner?: string
   taskId?: string
+  /** Closed under התחייבויות without becoming a task. */
+  dismissed?: boolean
 }
 
 type Analysis = {
@@ -56,9 +44,11 @@ type Analysis = {
 
 type Props = {
   meetingId: string
+  /** Called after action items became tasks, so the host can refresh its task list. */
+  onTasksChanged?: () => void
 }
 
-export function ConversationAnalysis({ meetingId }: Props) {
+export function ConversationAnalysis({ meetingId, onTasksChanged }: Props) {
   const { token } = useAuth()
   const router = useRouter()
   const [analysis, setAnalysis] = useState<Analysis | null>(null)
@@ -66,6 +56,8 @@ export function ConversationAnalysis({ meetingId }: Props) {
   const [loading, setLoading] = useState(true)
   const [analyzing, setAnalyzing] = useState(false)
   const [batchModalVisible, setBatchModalVisible] = useState(false)
+  /** Action item whose task is being created right now. */
+  const [creatingIndex, setCreatingIndex] = useState<number | null>(null)
 
   const loadAnalysis = useCallback(async () => {
     if (!token) return
@@ -113,28 +105,55 @@ export function ConversationAnalysis({ meetingId }: Props) {
     }
   }, [token, analyzing, meetingId, loadAnalysis])
 
+  /**
+   * One action item → one task, linked back to the item (web: tasks.create, then
+   * meetings.linkActionItemTasks). Created in place rather than through the task form, which
+   * cannot report the new task's id back; the "✓ נוצר" badge then opens the task for edits.
+   */
   const handleCreateTask = useCallback(async (index: number) => {
-    if (!analysis) return
+    if (!analysis || !token || creatingIndex !== null) return
     const item = analysis.actionItems[index]
-    const priority = derivePriorityFromContext(item.content)
-
-    // Match person by name (simple client-side matching)
-    // In a production app, this could be done via a tRPC query
-    const params: Record<string, string> = {
-      title: item.content,
-      priority,
-      meetingId,
+    if (!item || item.taskId) return
+    setCreatingIndex(index)
+    try {
+      // The owner's name decides the assignee; without contacts the task is left unassigned.
+      const [contacts, self] = await Promise.all([
+        fetchPeople(token).catch(() => []),
+        fetchSelfPerson(token).catch(() => null),
+      ])
+      const task = await createTask(token, {
+        title: item.content,
+        meetingId,
+        projectId: meeting?.projectId ?? null,
+        workspaceId: null,
+        assigneeId: matchTaskAssigneeId(item.owner, contacts, self),
+        dueDate: meeting?.date ?? null,
+        priority: derivePriorityFromContext(item.content),
+        status: 'not_started',
+      })
+      // Show it as created at once, so a failed link cannot lead to a second task.
+      setAnalysis((prev) =>
+        prev
+          ? {
+              ...prev,
+              actionItems: prev.actionItems.map((it, i) => (i === index ? { ...it, taskId: task.id } : it)),
+            }
+          : prev,
+      )
+      onTasksChanged?.()
+      try {
+        await linkActionItemTasks(token, analysis.id, [{ actionItemIndex: index, taskId: task.id }])
+      } catch (err) {
+        console.error('[ConversationAnalysis] Link failed:', err)
+        Alert.alert('המשימה נוצרה', 'הקישור לאקשן אייטם נכשל. המשימה מופיעה תחת משימות הפגישה.')
+      }
+    } catch (err) {
+      console.error('[ConversationAnalysis] Create task failed:', err)
+      Alert.alert('יצירת המשימה נכשלה', err instanceof Error ? err.message : 'שגיאת רשת')
+    } finally {
+      setCreatingIndex(null)
     }
-    
-    if (meeting?.date) params.dueDate = meeting.date
-    if (meeting?.projectId) params.projectId = meeting.projectId
-    // assigneeId would require fetching people list; skip for now
-
-    router.push({
-      pathname: '/task/new' as any,
-      params,
-    })
-  }, [analysis, meetingId, meeting, router])
+  }, [analysis, token, creatingIndex, meetingId, meeting, onTasksChanged])
 
   const handleCreateAllTasks = useCallback(() => {
     if (!analysis) return
@@ -143,8 +162,9 @@ export function ConversationAnalysis({ meetingId }: Props) {
 
   const handleBatchSaved = useCallback(async () => {
     setBatchModalVisible(false)
+    onTasksChanged?.()
     await loadAnalysis()
-  }, [loadAnalysis])
+  }, [loadAnalysis, onTasksChanged])
 
   // Loading state
   if (loading) {
@@ -216,7 +236,8 @@ export function ConversationAnalysis({ meetingId }: Props) {
     return null
   }
 
-  const hasUnassignedTasks = analysis.actionItems.some(item => !item.taskId)
+  const pendingCount = pendingActionItems(analysis.actionItems).length
+  const hasUnassignedTasks = pendingCount > 0
 
   return (
     <View style={styles.container}>
@@ -347,10 +368,10 @@ export function ConversationAnalysis({ meetingId }: Props) {
                 onPress={() => void handleCreateAllTasks()}
                 style={styles.secondaryButton}
                 accessibilityRole="button"
-                accessibilityLabel={`צור ${analysis.actionItems.filter(item => !item.taskId).length} משימות`}
+                accessibilityLabel={`צור ${pendingCount} משימות`}
               >
                 <Text style={styles.secondaryButtonText}>
-                  צור הכל ({analysis.actionItems.filter(item => !item.taskId).length})
+                  צור הכל ({pendingCount})
                 </Text>
               </Pressable>
             )}
@@ -358,23 +379,37 @@ export function ConversationAnalysis({ meetingId }: Props) {
           {analysis.actionItems.map((item, index) => (
             <View key={index} style={styles.actionItem}>
               <View style={styles.actionContent}>
-                <Text style={styles.actionText}>
+                <Text style={[styles.actionText, item.dismissed && !item.taskId && styles.actionTextClosed]}>
                   • {item.content}
                   {item.owner && <Text style={styles.actionOwner}> ({item.owner})</Text>}
                 </Text>
               </View>
               {item.taskId ? (
-                <View style={styles.createdBadge}>
+                <Pressable
+                  onPress={() => router.push(`/task/${item.taskId}` as Href)}
+                  style={styles.createdBadge}
+                  accessibilityRole="button"
+                  accessibilityLabel={`פתח משימה: ${item.content}`}
+                >
                   <Text style={styles.createdText}>✓ נוצר</Text>
+                </Pressable>
+              ) : item.dismissed ? (
+                <View style={styles.closedBadge}>
+                  <Text style={styles.closedText}>נסגר</Text>
                 </View>
               ) : (
                 <Pressable
                   onPress={() => void handleCreateTask(index)}
-                  style={styles.createTaskButton}
+                  disabled={creatingIndex !== null}
+                  style={[styles.createTaskButton, creatingIndex !== null && styles.buttonDisabled]}
                   accessibilityRole="button"
                   accessibilityLabel={`צור משימה: ${item.content}`}
                 >
-                  <Text style={styles.createTaskText}>צור משימה</Text>
+                  {creatingIndex === index ? (
+                    <ActivityIndicator size="small" color={colors.accent} />
+                  ) : (
+                    <Text style={styles.createTaskText}>צור משימה</Text>
+                  )}
                 </Pressable>
               )}
             </View>
@@ -406,7 +441,7 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: colors.surfaceCard,
-    borderRadius: 14,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border,
     padding: 16,
@@ -606,7 +641,7 @@ const styles = StyleSheet.create({
   },
   primaryButton: {
     backgroundColor: colors.accent,
-    borderRadius: 12,
+    borderRadius: 8,
     minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
@@ -620,7 +655,7 @@ const styles = StyleSheet.create({
   },
   secondaryButton: {
     backgroundColor: colors.surface,
-    borderRadius: 12,
+    borderRadius: 8,
     minHeight: 36,
     paddingHorizontal: 16,
     alignItems: 'center',
@@ -636,7 +671,7 @@ const styles = StyleSheet.create({
   },
   createTaskButton: {
     backgroundColor: colors.surface,
-    borderRadius: 12,
+    borderRadius: 8,
     minHeight: 44,
     paddingHorizontal: 16,
     alignItems: 'center',
@@ -662,6 +697,19 @@ const styles = StyleSheet.create({
     borderColor: colors.success + '33',
     flexShrink: 0,
   },
+  closedBadge: {
+    borderRadius: 12,
+    minHeight: 44,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
+    flexShrink: 0,
+  },
+  closedText: { color: colors.textMuted, fontSize: 14, fontWeight: '600', writingDirection: 'rtl' },
+  actionTextClosed: { color: colors.textMuted, textDecorationLine: 'line-through' },
+  buttonDisabled: { opacity: 0.5 },
   createdText: {
     color: colors.success,
     fontSize: 14,
@@ -684,7 +732,7 @@ const styles = StyleSheet.create({
   },
   retryButton: {
     backgroundColor: colors.coral,
-    borderRadius: 12,
+    borderRadius: 8,
     minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',

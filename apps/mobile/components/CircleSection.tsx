@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native'
+import { Text } from './Text'
 import { colors } from '../lib/theme'
 import { createTrpcClient } from '../lib/trpc'
 import { useAuth } from '../lib/auth'
@@ -200,7 +201,7 @@ const styles = StyleSheet.create({
   link: { color: colors.accent, fontSize: 13, writingDirection: 'rtl' },
   primaryBtn: {
     minHeight: 44,
-    borderRadius: 10,
+    borderRadius: 8,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
@@ -209,7 +210,7 @@ const styles = StyleSheet.create({
   secondaryBtn: {
     minHeight: 40,
     paddingHorizontal: 12,
-    borderRadius: 10,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.accent,
     alignItems: 'center',

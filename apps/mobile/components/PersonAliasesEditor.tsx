@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Alert, Pressable, StyleSheet, View } from 'react-native'
+import { Text, TextInput } from './Text'
 import { addAliasToPerson, fetchAliases, removeAliasById, type MobileAlias } from '../lib/data'
 import { colors } from '../lib/theme'
 
@@ -89,7 +90,7 @@ const styles = StyleSheet.create({
   chip: { borderWidth: 1, borderColor: colors.border, borderRadius: 14, paddingVertical: 4, paddingHorizontal: 10 },
   chipText: { color: colors.text, fontSize: 13, writingDirection: 'rtl' },
   input: {
-    borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8,
+    borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8,
     color: colors.text, writingDirection: 'rtl',
   },
 })

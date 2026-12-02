@@ -5,13 +5,24 @@ import type { ConfigContext, ExpoConfig } from 'expo/config'
  * Dynamic Expo config — reads EXPO_PUBLIC_* at build time (EAS or local .env).
  * See docs/deploy/helm-apk-build.md
  */
+// Heebo — the web app's typeface. Registered as one native family so `fontFamily: 'Heebo'`
+// works with any `fontWeight` (see lib/theme.ts `fonts`, components/Text.tsx).
+const HEEBO_WEIGHTS = [
+  [300, '300Light/Heebo_300Light.ttf'],
+  [400, '400Regular/Heebo_400Regular.ttf'],
+  [500, '500Medium/Heebo_500Medium.ttf'],
+  [600, '600SemiBold/Heebo_600SemiBold.ttf'],
+  [700, '700Bold/Heebo_700Bold.ttf'],
+] as const
+const heeboPath = (file: string) => `./node_modules/@expo-google-fonts/heebo/${file}`
+
 export default ({ config }: ConfigContext): ExpoConfig =>
   ({
     ...config,
     name: 'ARO',
     slug: 'helm',
     owner: 'alpir',
-    version: '1.0.10',
+    version: '1.1.0',
     orientation: 'default',
     icon: './assets/icon.png',
     userInterfaceStyle: 'dark',
@@ -28,7 +39,7 @@ export default ({ config }: ConfigContext): ExpoConfig =>
     },
     android: {
       package: 'com.alpir.helm',
-      versionCode: 11,
+      versionCode: 12,
       // Resize the window when the keyboard opens so the chat composer stays visible.
       softwareKeyboardLayoutMode: 'resize',
       adaptiveIcon: {
@@ -57,6 +68,23 @@ export default ({ config }: ConfigContext): ExpoConfig =>
     },
     plugins: [
       'expo-router',
+      [
+        'expo-font',
+        {
+          android: {
+            fonts: [
+              {
+                fontFamily: 'Heebo',
+                fontDefinitions: HEEBO_WEIGHTS.map(([weight, file]) => ({
+                  path: heeboPath(file),
+                  weight,
+                })),
+              },
+            ],
+          },
+          ios: { fonts: HEEBO_WEIGHTS.map(([, file]) => heeboPath(file)) },
+        },
+      ],
       [
         '@react-native-google-signin/google-signin',
         {

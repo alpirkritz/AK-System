@@ -1,8 +1,11 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import type { ReactNode } from 'react'
+import { Pressable, StyleSheet, View } from 'react-native'
+import { Text } from './Text'
 import { colors } from '../lib/theme'
 
 type Props = {
-  icon?: string
+  /** Emoji string, or a rendered icon element. */
+  icon?: string | ReactNode
   label: string
   subtitle?: string
   value?: string
@@ -23,7 +26,11 @@ export function ListRow({
 }: Props) {
   const content = (
     <>
-      {icon ? <Text style={styles.icon}>{icon}</Text> : null}
+      {typeof icon === 'string' ? (
+        <Text style={styles.icon}>{icon}</Text>
+      ) : icon ? (
+        <View style={styles.iconSlot}>{icon}</View>
+      ) : null}
       <View style={styles.textCol}>
         <Text style={styles.label}>{label}</Text>
         {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
@@ -55,6 +62,7 @@ export function ListRow({
 }
 
 const styles = StyleSheet.create({
+  iconSlot: { width: 28, alignItems: 'center' },
   row: {
     flexDirection: 'row-reverse',
     alignItems: 'center',

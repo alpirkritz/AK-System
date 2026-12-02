@@ -1,17 +1,27 @@
 import { useFocusEffect, useRouter, type Href } from 'expo-router'
 import { useCallback, useRef, useState } from 'react'
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
+import { Text } from '../../components/Text'
 import { ListRow } from '../../components/ListRow'
 import { useAuth } from '../../lib/auth'
 import { fetchAgentConfigs } from '../../lib/data'
+import type { AgentConfigFull } from '../../lib/data-settings'
 import { colors } from '../../lib/theme'
+
+/** Role first (as on the web list), then when the agent actually runs. */
+function agentSubtitle(a: AgentConfigFull): string | undefined {
+  const runs: string[] = []
+  if (a.enabled && a.continuous) runs.push('האזנה אוטומטית')
+  else if (a.enabled && a.scheduleTimes?.length) runs.push(`⏰ ${a.scheduleTimes.join(', ')}`)
+  if (a.subscribedEvents?.length) runs.push(`${a.subscribedEvents.length} אירועים`)
+  const lines = [a.role, runs.join(' · ')].filter((line) => !!line)
+  return lines.length > 0 ? lines.join('\n') : undefined
+}
 
 export default function AgentsScreen() {
   const { token } = useAuth()
   const router = useRouter()
-  const [agents, setAgents] = useState<
-    Array<{ agentId: string; name: string; role: string; enabled: boolean }>
-  >([])
+  const [agents, setAgents] = useState<AgentConfigFull[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -24,7 +34,7 @@ export default function AgentsScreen() {
       setError(null)
       try {
         const res = await fetchAgentConfigs(token)
-        setAgents(res.agents)
+        setAgents(res.agents as AgentConfigFull[])
         hasLoadedOnce.current = true
       } catch (err) {
         setError(err instanceof Error ? err.message : 'טעינה נכשלה')
@@ -70,7 +80,7 @@ export default function AgentsScreen() {
               key={a.agentId}
               icon="🤖"
               label={a.name}
-              subtitle={a.role}
+              subtitle={agentSubtitle(a)}
               value={a.enabled ? 'פעיל' : 'כבוי'}
               onPress={() => router.push(`/agent/${a.agentId}` as Href)}
               accessibilityLabel={`הגדרות ${a.name}`}
@@ -87,7 +97,7 @@ const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 32 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg },
   group: {
-    borderRadius: 14,
+    borderRadius: 12,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: colors.border,

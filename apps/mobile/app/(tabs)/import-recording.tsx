@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Text } from '../../components/Text'
 import * as DocumentPicker from 'expo-document-picker'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { useAuth } from '../../lib/auth'
@@ -230,7 +231,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceCard,
     borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     padding: 16,
     gap: 10,
   },
@@ -255,7 +256,7 @@ const styles = StyleSheet.create({
   checkmark: { color: colors.bg, fontSize: 15, fontWeight: '700' },
   primaryBtn: {
     minHeight: 48,
-    borderRadius: 12,
+    borderRadius: 8,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',

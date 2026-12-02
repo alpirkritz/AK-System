@@ -1,5 +1,6 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { colors } from '../lib/theme'
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Text } from './Text'
+import { colors, radius } from '../lib/theme'
 
 export type SegmentItem = { key: string; label: string }
 
@@ -47,21 +48,20 @@ const styles = StyleSheet.create({
     minHeight: 36,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 18,
+    borderRadius: radius.toggle,
     borderWidth: 1,
     borderColor: colors.border,
-    backgroundColor: colors.surface,
     justifyContent: 'center',
   },
   chipActive: {
-    borderColor: colors.accent,
-    backgroundColor: colors.userBubble,
+    borderColor: 'rgba(45,212,191,0.25)',
+    backgroundColor: 'rgba(45,212,191,0.1)',
   },
   label: {
-    color: colors.textMuted,
+    color: colors.textNav,
     fontSize: 13,
     fontWeight: '500',
     writingDirection: 'rtl',
   },
-  labelActive: { color: colors.accent, fontWeight: '700' },
+  labelActive: { color: colors.accent, fontWeight: '600' },
 })

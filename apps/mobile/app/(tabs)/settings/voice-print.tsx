@@ -1,6 +1,7 @@
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useState } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Text } from '../../../components/Text'
 import {
   RecordingPresets,
   requestRecordingPermissionsAsync,
@@ -188,7 +189,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceCard,
     borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     padding: 16,
     gap: 10,
   },
@@ -206,7 +207,7 @@ const styles = StyleSheet.create({
   timer: { color: colors.text, fontSize: 30, fontWeight: '600', fontVariant: ['tabular-nums'] },
   primaryBtn: {
     minHeight: 48,
-    borderRadius: 12,
+    borderRadius: 8,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
@@ -215,7 +216,7 @@ const styles = StyleSheet.create({
   primaryBtnText: { color: colors.bg, fontSize: 16, fontWeight: '700' },
   secondaryBtn: {
     minHeight: 48,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.border,
     alignItems: 'center',

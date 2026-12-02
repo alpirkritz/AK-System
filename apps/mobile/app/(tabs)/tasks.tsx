@@ -6,18 +6,21 @@ import {
   Pressable,
   RefreshControl,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from 'react-native'
+import { Text, TextInput } from '../../components/Text'
 import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter, type Href } from 'expo-router'
+import { ArrowUpDown } from 'lucide-react-native'
 import { EmptyState } from '../../components/EmptyState'
+import { OptionPickerSheet } from '../../components/OptionPickerSheet'
 import { FilterChips, type FilterChipItem } from '../../components/FilterChips'
 import { StatusPill } from '../../components/StatusPill'
 import { useAuth } from '../../lib/auth'
 import {
   fetchNotionConfigured,
   fetchSelfPerson,
+  fetchMeetings,
+  fetchProjects,
   fetchTasks,
   fetchWorkspaces,
   syncTasksFromNotion,
@@ -27,9 +30,19 @@ import {
   type MobileWorkspace,
 } from '../../lib/data'
 import { isMyTask } from '../../lib/my-tasks'
-import { groupTasksByDueState, sortTasksByPriorityThenDue } from '../../lib/sort-tasks'
+import {
+  DEFAULT_TASKS_PAGE_SORT,
+  groupTasksByDueState,
+  parseTaskSortPref,
+  sortTasksBy,
+  TASK_SORT_KEYS,
+  TASK_SORT_LABELS,
+  type TaskSortKey,
+  type TaskSortPref,
+} from '../../lib/sort-tasks'
+import { createTrpcClient } from '../../lib/trpc'
 import { dueDay, isOverdueOpenTask } from '../../lib/task-due'
-import { colors, PRIORITY_COLOR, PRIORITY_LABEL, STATUS_COLOR } from '../../lib/theme'
+import { colors, radius, PRIORITY_COLOR, PRIORITY_LABEL, STATUS_COLOR } from '../../lib/theme'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 type StatusFilter = 'open' | 'overdue' | 'done' | 'cancelled' | 'all'
@@ -65,6 +78,10 @@ export default function TasksScreen() {
   const [syncing, setSyncing] = useState(false)
   const [syncMessage, setSyncMessage] = useState<string | null>(null)
   const [search, setSearch] = useState('')
+  const [sort, setSort] = useState<TaskSortPref>(DEFAULT_TASKS_PAGE_SORT)
+  const [sortOpen, setSortOpen] = useState(false)
+  const [projectNames, setProjectNames] = useState<Map<string, string>>(new Map())
+  const [meetingTitles, setMeetingTitles] = useState<Map<string, string>>(new Map())
   const hasLoadedOnce = useRef(false)
 
   useEffect(() => {
@@ -92,6 +109,21 @@ export default function TasksScreen() {
         setWorkspaces(w)
         setNotionConfigured(notion)
         setSelfId(self.id)
+        // Row context and the saved sort are extras: never block the list on them.
+        void fetchProjects(token)
+          .then((list) => setProjectNames(new Map(list.map((p) => [p.id, p.name]))))
+          .catch(() => {})
+        void fetchMeetings(token)
+          .then((list) => setMeetingTitles(new Map(list.map((m) => [m.id, m.title]))))
+          .catch(() => {})
+        if (!hasLoadedOnce.current) {
+          void createTrpcClient(token)
+            .settings.listSort.get.query()
+            .then((res: { prefs?: { tasksPage?: unknown } }) =>
+              setSort(parseTaskSortPref(res?.prefs?.tasksPage, DEFAULT_TASKS_PAGE_SORT)),
+            )
+            .catch(() => {})
+        }
         hasLoadedOnce.current = true
       } catch (err) {
         setError(err instanceof Error ? err.message : 'טעינת המשימות נכשלה')
@@ -206,7 +238,7 @@ export default function TasksScreen() {
       return true
     })
     const showHeaders = filter === 'open' || filter === 'all'
-    const groups = groupTasksByDueState(sortTasksByPriorityThenDue(filtered))
+    const groups = groupTasksByDueState(sortTasksBy(filtered, sort))
     const rows: Array<
       | { kind: 'header'; id: string; label: string }
       | { kind: 'task'; id: string; task: MobileTask }
@@ -216,7 +248,7 @@ export default function TasksScreen() {
       for (const task of group.tasks) rows.push({ kind: 'task', id: task.id, task })
     }
     return rows
-  }, [tasks, filter, workspaceId, search, owner, selfId])
+  }, [tasks, filter, workspaceId, search, owner, selfId, sort])
 
   const ownerFilters: FilterChipItem[] = [
     { key: 'me', label: 'שלי' },
@@ -232,7 +264,7 @@ export default function TasksScreen() {
   ]
 
   const workspaceFilters: FilterChipItem[] = [
-    { key: 'all', label: 'כל המקורות' },
+    { key: 'all', label: 'כל העולמות' },
     ...workspaces.map((w) => ({ key: w.id, label: w.name })),
   ]
 
@@ -270,9 +302,17 @@ export default function TasksScreen() {
           value={search}
           onChangeText={setSearch}
           placeholder="חיפוש משימה…"
-          placeholderTextColor={colors.textMuted}
+          placeholderTextColor={colors.textFaint}
           textAlign="right"
         />
+        <Pressable
+          onPress={() => setSortOpen(true)}
+          style={styles.sortBtn}
+          accessibilityRole="button"
+          accessibilityLabel={`מיון: ${TASK_SORT_LABELS[sort.primary]}`}
+        >
+          <ArrowUpDown size={18} strokeWidth={2} color={colors.textNav} />
+        </Pressable>
       </View>
 
       <FilterChips
@@ -384,6 +424,20 @@ export default function TasksScreen() {
                   {workspace ? (
                     <Text style={styles.taskMeta}>{workspace.name}</Text>
                   ) : null}
+                  {task.projectId && projectNames.get(task.projectId) ? (
+                    <View style={styles.contextPill}>
+                      <Text style={styles.contextPillText} numberOfLines={1}>
+                        {projectNames.get(task.projectId)}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {task.meetingId && meetingTitles.get(task.meetingId) ? (
+                    <View style={styles.contextPill}>
+                      <Text style={styles.contextPillText} numberOfLines={1}>
+                        {meetingTitles.get(task.meetingId)}
+                      </Text>
+                    </View>
+                  ) : null}
                   {dueDay(task.dueDate) ? (
                     <Text style={[styles.taskMeta, isOverdueOpenTask(task) && styles.taskMetaOverdue]}>
                       {isOverdueOpenTask(task) ? 'באיחור · ' : ''}
@@ -413,6 +467,24 @@ export default function TasksScreen() {
       >
         <Text style={styles.fabPlus}>+</Text>
       </Pressable>
+
+      <OptionPickerSheet
+        visible={sortOpen}
+        title="מיון"
+        options={TASK_SORT_KEYS.map((key) => ({ id: key, label: TASK_SORT_LABELS[key] }))}
+        selected={[sort.primary]}
+        searchPlaceholder="חיפוש מיון…"
+        onChange={(ids) => {
+          const primary = ids[0] as TaskSortKey | undefined
+          if (!primary) return
+          // Keep the saved tie-breaker unless it is the key just chosen.
+          setSort((prev) => ({
+            primary,
+            thenBy: prev.thenBy === primary ? prev.primary : prev.thenBy,
+          }))
+        }}
+        onClose={() => setSortOpen(false)}
+      />
     </View>
   )
 }
@@ -431,7 +503,7 @@ const styles = StyleSheet.create({
     gap: 8,
     minHeight: 44,
     paddingHorizontal: 16,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.border,
     justifyContent: 'center',
@@ -446,13 +518,40 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 8,
   },
-  searchWrap: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 4 },
-  search: {
-    backgroundColor: colors.surfaceCard,
-    borderRadius: 12,
+  searchWrap: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 4,
+  },
+  sortBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.button,
     borderWidth: 1,
     borderColor: colors.border,
-    paddingHorizontal: 14,
+  },
+  contextPill: {
+    maxWidth: 140,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.pill,
+  },
+  contextPillText: { color: colors.textMuted, fontSize: 11, writingDirection: 'rtl' },
+  search: {
+    flex: 1,
+    backgroundColor: colors.surfaceHover,
+    borderRadius: radius.input,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 12,
     paddingVertical: 10,
     color: colors.text,
     fontSize: 15,

@@ -1,4 +1,5 @@
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native'
+import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native'
+import { Text } from './Text'
 import { colors } from '../lib/theme'
 
 type Props = {
@@ -52,7 +53,7 @@ const styles = StyleSheet.create({
   kpi: {
     flex: 1,
     backgroundColor: colors.surfaceCard,
-    borderRadius: 14,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border,
     paddingVertical: 14,

@@ -5,11 +5,10 @@ import {
   FlatList,
   Pressable,
   StyleSheet,
-  Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native'
+import { Text, TextInput } from '../../components/Text'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   AgentPickerSheet,
@@ -26,7 +25,27 @@ import {
 import { useAuth } from '../../lib/auth'
 import { syncPushToken } from '../../lib/notifications'
 import { SELECTED_AGENT_KEY, storage } from '../../lib/storage'
-import { colors, layout } from '../../lib/theme'
+import { Settings } from 'lucide-react-native'
+import { colors, layout, radius } from '../../lib/theme'
+
+const HUGO_AGENT_ID = '01_Hugo_orchestrator'
+
+const ENGINE_LABEL: Record<string, string> = { gemini: 'Gemini', cursor: 'Cursor SDK' }
+
+function formatTime(iso: string): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })
+}
+
+/** Where a message came from, when it was not typed in the app (same tags as the web). */
+function sourceTag(source?: string | null): string | null {
+  if (source === 'telegram') return 'Telegram'
+  if (source === 'whatsapp') return 'WhatsApp'
+  if (source === 'cron') return 'מערכת'
+  return null
+}
 
 type Row = ChatMessage | { id: string; role: 'typing'; content: string; createdAt: string }
 
@@ -61,8 +80,10 @@ export default function ChatScreen() {
   const isGeneral = selectedId === GENERAL_AGENT_ID
   const listData = useMemo(() => [...messages].reverse(), [messages])
 
+  // The general chat IS Hugo (same as the web): show his configured name.
+  const hugoName = agents.find((a) => a.id === HUGO_AGENT_ID)?.name ?? 'הוגו'
   const selectedName = isGeneral
-    ? 'עוזר כללי'
+    ? hugoName
     : (agents.find((a) => a.id === selectedId)?.name ?? 'סוכן')
 
   useLayoutEffect(() => {
@@ -76,7 +97,7 @@ export default function ChatScreen() {
             accessibilityRole="button"
             accessibilityLabel="הגדרות סוכן"
           >
-            <Text style={styles.headerIcon}>⚙️</Text>
+            <Settings size={20} strokeWidth={2} color={colors.textMuted} />
           </Pressable>
         ) : undefined,
     })
@@ -116,19 +137,28 @@ export default function ChatScreen() {
     await storage.setItem(SELECTED_AGENT_KEY, id)
   }
 
+  const sendingRef = useRef(false)
+  sendingRef.current = sending
+
   const loadHistory = useCallback(
     async (mode: 'initial' | 'silent' = 'initial') => {
       if (!token) return
-      if (mode === 'initial') setLoading(true)
-      setError(null)
+      const silent = mode === 'silent'
+      if (!silent) {
+        setLoading(true)
+        setError(null)
+      }
       try {
         const rows = isGeneral
           ? await fetchChatHistory(token)
           : await fetchAgentHistory(token, selectedId)
+        // A background refresh must not replace the optimistic bubble of a send in flight.
+        if (silent && sendingRef.current) return
         setMessages(rows)
         hasLoadedHistoryOnce.current = true
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'טעינת היסטוריה נכשלה')
+        // Background refreshes fail quietly: they must not hide a send error or nag while offline.
+        if (!silent) setError(err instanceof Error ? err.message : 'טעינת היסטוריה נכשלה')
       } finally {
         setLoading(false)
       }
@@ -148,6 +178,19 @@ export default function ChatScreen() {
     useCallback(() => {
       if (!token || !hasLoadedHistoryOnce.current) return
       void loadHistory('silent')
+    }, [token, loadHistory]),
+  )
+
+  // Messages also arrive from WhatsApp, Telegram and scheduled agents: poll
+  // while the screen is focused, like the web chat. Skipped mid-send so the
+  // optimistic bubble and typing indicator are not replaced.
+  useFocusEffect(
+    useCallback(() => {
+      if (!token) return
+      const interval = setInterval(() => {
+        if (hasLoadedHistoryOnce.current && !sendingRef.current) void loadHistory('silent')
+      }, 15000)
+      return () => clearInterval(interval)
     }, [token, loadHistory]),
   )
 
@@ -265,7 +308,15 @@ export default function ChatScreen() {
             { maxWidth: contentWidth * 0.85 },
           ]}
         >
-          <Text style={styles.messageText}>{item.content}</Text>
+          {sourceTag((item as { source?: string | null }).source) ? (
+            <Text style={[styles.sourceTag, isUser && styles.onUser]}>
+              {sourceTag((item as { source?: string | null }).source)}
+            </Text>
+          ) : null}
+          <Text style={[styles.messageText, isUser && styles.messageTextUser]}>{item.content}</Text>
+          {formatTime(item.createdAt) ? (
+            <Text style={[styles.time, isUser && styles.onUser]}>{formatTime(item.createdAt)}</Text>
+          ) : null}
         </View>
       </View>
     )
@@ -282,7 +333,7 @@ export default function ChatScreen() {
         accessibilityLabel="בחר עוזר"
       >
         <Text style={styles.agentBarText}>
-          מדבר עם {selectedName} · {engine}
+          מדבר עם {selectedName} · {ENGINE_LABEL[engine] ?? engine}
         </Text>
         <Text style={styles.agentBarChevron}>▾</Text>
       </Pressable>
@@ -326,7 +377,7 @@ export default function ChatScreen() {
           style={styles.input}
           value={input}
           onChangeText={setInput}
-          placeholder={isGeneral ? 'כתוב לראש מטה...' : 'כתוב לסוכן...'}
+          placeholder="כתוב הודעה..."
           placeholderTextColor={colors.textMuted}
           multiline
           textAlign="right"
@@ -394,23 +445,31 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   bubbleUser: {
-    backgroundColor: colors.userBubble,
+    backgroundColor: colors.accent,
     borderBottomRightRadius: 4,
   },
   bubbleAssistant: {
-    backgroundColor: colors.assistantBubble,
+    backgroundColor: colors.surfaceHover,
     borderBottomLeftRadius: 4,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
   bubbleLinked: {
-    borderWidth: 1.5,
-    borderColor: colors.accent,
+    borderWidth: 2,
+    borderColor: colors.text,
   },
+  messageTextUser: { color: '#0a1120' },
+  sourceTag: {
+    color: colors.textMuted,
+    fontSize: 10,
+    fontWeight: '500',
+    textAlign: 'right',
+    marginBottom: 2,
+  },
+  time: { color: '#5a688c', fontSize: 10, marginTop: 4, textAlign: 'right' },
+  onUser: { color: 'rgba(10,17,32,0.5)' },
   messageText: {
     color: colors.text,
-    fontSize: 16,
-    lineHeight: 24,
+    fontSize: 15,
+    lineHeight: 23,
     textAlign: 'right',
     writingDirection: 'rtl',
   },
@@ -428,8 +487,8 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 44,
     maxHeight: 120,
-    backgroundColor: colors.bg,
-    borderRadius: 12,
+    backgroundColor: colors.surfaceHover,
+    borderRadius: radius.input,
     borderWidth: 1,
     borderColor: colors.border,
     paddingHorizontal: 12,
@@ -439,7 +498,7 @@ const styles = StyleSheet.create({
   },
   sendBtn: {
     backgroundColor: colors.accent,
-    borderRadius: 12,
+    borderRadius: radius.button,
     paddingHorizontal: 16,
     paddingVertical: 12,
   },

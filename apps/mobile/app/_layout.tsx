@@ -6,14 +6,14 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { AuthProvider, useAuth } from '../lib/auth'
 import { addNotificationResponseListener } from '../lib/notifications'
-import { colors } from '../lib/theme'
+import { colors, fonts } from '../lib/theme'
 import { UnreadProvider } from '../lib/unread'
 
 const formSheet = {
   presentation: 'formSheet' as const,
   sheetAllowedDetents: 'fitToContents' as const,
   sheetGrabberVisible: true,
-  sheetCornerRadius: 20,
+  sheetCornerRadius: 16,
 }
 
 /**
@@ -83,7 +83,7 @@ function RootNavigator() {
         screenOptions={{
           headerStyle: { backgroundColor: colors.bg },
           headerTintColor: colors.accent,
-          headerTitleStyle: { fontWeight: '600' },
+          headerTitleStyle: { fontWeight: '700', fontFamily: fonts.family },
           contentStyle: { backgroundColor: colors.bg },
         }}
       >
