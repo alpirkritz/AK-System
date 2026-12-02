@@ -116,6 +116,12 @@ export function isDecryptFailureLog(obj: unknown): boolean {
 
 export const DECRYPT_WINDOW_MS = 10 * 60_000
 export const DECRYPT_FAILURE_THRESHOLD = 30
+/** Ignore decrypt failures this long after a (re)connect. */
+export const DECRYPT_GRACE_MS = 5 * 60_000
+/** Baileys `badSession`: WhatsApp says our session data is invalid. */
+export const BAD_SESSION_CODE = 500
+export const BAD_SESSION_WINDOW_MS = 3 * 60 * 60_000
+export const BAD_SESSION_LIMIT = 3
 /** Minimum gap between automatic socket restarts for the same cause. */
 export const RESTART_COOLDOWN_MS = 60 * 60_000
 /** A second storm inside this period means a restart did not help — ask for a re-pair. */
@@ -133,8 +139,12 @@ export function decideOnDecryptStorm(input: {
   successes: number
   now: number
   lastRestartAt: number | null
+  /** When the current connection opened. Right after (re)connecting, WhatsApp replays the offline
+   *  backlog, much of which cannot be decrypted — that is not a storm. */
+  openedAt?: number | null
 }): RecoveryAction {
-  const { failures, successes, now, lastRestartAt } = input
+  const { failures, successes, now, lastRestartAt, openedAt } = input
+  if (openedAt != null && now - openedAt < DECRYPT_GRACE_MS) return 'none'
   if (failures < DECRYPT_FAILURE_THRESHOLD || successes > 0) return 'none'
   if (lastRestartAt == null) return 'restart'
   if (now - lastRestartAt < RESTART_COOLDOWN_MS) return 'none'
@@ -195,4 +205,13 @@ export function shouldRestartForSilence(input: {
   const reference = Math.max(lastEventAt ?? 0, openedAt ?? 0, quietEndMs(now, timeZone))
   if (reference === 0) return false
   return now - reference >= SILENCE_RESTART_MS
+}
+
+/**
+ * Repeated `badSession` (500) closes mean the saved keys are corrupt: reconnecting never fixes it,
+ * only a fresh pairing does. Prod showed one every 50 minutes alongside total decrypt failure.
+ */
+export function isBadSessionLoop(recent: DisconnectRecord[], now: number): boolean {
+  const n = recent.filter((r) => r.statusCode === BAD_SESSION_CODE && now - r.at < BAD_SESSION_WINDOW_MS).length
+  return n >= BAD_SESSION_LIMIT
 }

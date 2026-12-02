@@ -52,6 +52,7 @@ import {
   WindowCounter,
   decideOnClose,
   decideOnDecryptStorm,
+  isBadSessionLoop,
   isDecryptFailureLog,
   shouldRestartForSilence,
   type DisconnectRecord,
@@ -235,6 +236,8 @@ let reconnectAttempt = 0
 let lastOpenAt: number | null = null
 let lastEventAt: number | null = null
 let needsRepair = false
+/** A QR was shown since the last open — the next open is a fresh pairing. */
+let sawQr = false
 let lastDecryptRestartAt: number | null = null
 let lastSilenceRestartAt: number | null = null
 let watchdogTimer: ReturnType<typeof setInterval> | null = null
@@ -557,13 +560,18 @@ export async function startWhatsAppClient(): Promise<void> {
     if (qr) {
       currentQr = qr
       connected = false
+      sawQr = true
     }
 
     if (connection === 'open') {
       connected = true
       currentQr = null
       lastError = null
-      needsRepair = false
+      // Only a fresh pairing clears the flag; a plain reconnect with the same bad keys does not.
+      if (sawQr) {
+        needsRepair = false
+        sawQr = false
+      }
       lastOpenAt = Date.now()
       if (socket.user?.id) {
         const self = jidNormalizedUser(socket.user.id)
@@ -592,6 +600,12 @@ export async function startWhatsAppClient(): Promise<void> {
       })
       logger.warn({ statusCode, action: decision.action, reason: decision.reason, attempt: reconnectAttempt }, 'WhatsApp connection closed')
 
+      if (decision.action === 'reconnect' && isBadSessionLoop(disconnectLog.recent(), Date.now())) {
+        needsRepair = true
+        lastError = 'Repeated badSession (500) — saved keys are corrupt, re-pair with a new QR'
+        logger.error('WhatsApp badSession loop — re-pair needed')
+      }
+
       if (decision.action === 'reconnect') {
         reconnectAttempt += 1
         if (reconnectTimer) clearTimeout(reconnectTimer)
@@ -609,7 +623,12 @@ export async function startWhatsAppClient(): Promise<void> {
   socket.ev.on('messages.upsert', async ({ messages, type }) => {
     lastEventAt = Date.now()
     // Messages that arrive with content decrypted fine; stubs mean decryption failed.
-    for (const m of messages) if (m.message) decryptedOk.note(lastEventAt)
+    for (const m of messages) {
+      if (!m.message) continue
+      decryptedOk.note(lastEventAt)
+      // Readable messages again — the keys are fine.
+      if (needsRepair && !currentQr) needsRepair = false
+    }
     if (type !== 'notify' && type !== 'append') return
     for (const msg of messages) {
       const isGroup = msg.key.remoteJid?.endsWith('@g.us')
@@ -681,6 +700,7 @@ function runWatchdog(now = Date.now()): void {
     successes: decryptedOk.count(now),
     now,
     lastRestartAt: lastDecryptRestartAt,
+    openedAt: lastOpenAt,
   })
   if (storm === 'restart') {
     lastDecryptRestartAt = now

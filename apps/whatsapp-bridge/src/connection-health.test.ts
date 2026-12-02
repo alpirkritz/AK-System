@@ -11,7 +11,10 @@ import {
   backoffMs,
   decideOnClose,
   decideOnDecryptStorm,
+  isBadSessionLoop,
   isDecryptFailureLog,
+  DECRYPT_GRACE_MS,
+  BAD_SESSION_WINDOW_MS,
   isQuietHour,
   shouldRestartForSilence,
 } from './connection-health.js'
@@ -93,6 +96,27 @@ describe('decideOnDecryptStorm', () => {
   })
   it('restarts again once the escalation period has passed', () => {
     expect(decideOnDecryptStorm({ ...base, lastRestartAt: base.now - REPAIR_ESCALATION_MS - 1 })).toBe('restart')
+  })
+})
+
+describe('decideOnDecryptStorm grace period', () => {
+  it('ignores the offline-backlog replay right after connecting', () => {
+    const now = 10_000_000
+    const input = { failures: 500, successes: 0, now, lastRestartAt: null }
+    expect(decideOnDecryptStorm({ ...input, openedAt: now - 30_000 })).toBe('none')
+    expect(decideOnDecryptStorm({ ...input, openedAt: now - DECRYPT_GRACE_MS - 1 })).toBe('restart')
+  })
+})
+
+describe('isBadSessionLoop', () => {
+  const now = 100_000_000
+  const rec = (at: number, statusCode: number | null) => ({ at, statusCode, message: 'm', action: 'reconnect' as const })
+  it('flags three 500s within the window', () => {
+    expect(isBadSessionLoop([rec(now - 1000, 500), rec(now - 2000, 500), rec(now - 3000, 500)], now)).toBe(true)
+  })
+  it('ignores other codes and old entries', () => {
+    expect(isBadSessionLoop([rec(now - 1000, 500), rec(now - 2000, 428), rec(now - 3000, 500)], now)).toBe(false)
+    expect(isBadSessionLoop([rec(now - BAD_SESSION_WINDOW_MS - 1, 500), rec(now - 1000, 500), rec(now - 2000, 500)], now)).toBe(false)
   })
 })
 
