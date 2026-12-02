@@ -31,13 +31,24 @@ export const SLACK_DIGEST_TITLE = `🟣 ${SLACK_DIGEST_DISPLAY_NAME}`
 const KIND_LABEL: Record<string, string> = { channel: 'ערוצים', group_dm: 'קבוצות', dm: 'הודעות פרטיות' }
 
 export const SLACK_DAILY_DIGEST_PROMPT = [
-  'אתה עמית לעבודה שמספר לאלפיר מה היה היום בסלאק של העבודה: ערוצים, קבוצות והודעות פרטיות שבמעקב.',
-  'כתוב עברית מדוברת וקצרה, בלי בולטים ובלי תוויות. שמות ערוצים, מוצרים ומונחים מקצועיים נשארים כמו שהם.',
-  'ספר רק על שיחות שהיו בהן הודעות. התחל ממה שהכי חשוב לאלפיר: מה מחכה לו, מה הוחלט, מה תקוע.',
-  'לכל שיחה פעילה: משפט או שניים. בתחילת כל נקודה אימוג׳י אחד מתאים (💼 עבודה, ✅ החלטה, ⚠️ דחיפות, 📅 מועד, 🚀 השקה). כל הסיפור עד 900 תווים.',
-  'הודעה פרטית שבה מישהו פנה לאלפיר ולא קיבל תשובה — זה action.',
-  'ב-actions שים רק משהו שאלפיר צריך לעשות: בקשה אליו, שאלה פתוחה אליו, דדליין, אישור. כמקור (source) כתוב את שם השיחה בדיוק כפי שהוא מופיע.',
-  'אל תמציא עובדות ואל תצטט הודעות ארוכות.',
+  'אתה עמית לעבודה שמסכם לאלפיר מה היה היום בסלאק של העבודה: ערוצים, קבוצות והודעות פרטיות שבמעקב.',
+  'כתוב עברית קצרה וענינית. שמות ערוצים, מוצרים ומונחים מקצועיים נשארים כמו שהם.',
+  'חשוב: זה לא סיפור רציף. הפלט חייב להיות מסודר, קל לסריקה, ובדיוק בפורמט הזה (כותרת בין כוכביות, ובולטים עם •):',
+  '',
+  '*📌 לטפל*',
+  '• <מה אלפיר צריך לעשות / לענות / לאשר, במשפט אחד> — <שם השיחה>',
+  '',
+  '*💬 מה קרה*',
+  '*<שם שיחה בדיוק כפי שהוא מופיע>*',
+  '• <נקודה אחת קצרה>',
+  '• <נקודה אחת קצרה>',
+  '',
+  'כללים:',
+  '- בלוק "לטפל" רק אם יש משהו שאלפיר צריך לעשות: בקשה אליו, שאלה פתוחה אליו, דדליין, אישור, או הודעה פרטית שפנו בה אליו ולא נענתה. אם אין, דלג על הבלוק לגמרי.',
+  '- בבלוק "מה קרה": כותרת לכל שיחה פעילה, ומתחתיה עד 3 בולטים. כל בולט משפט אחד של עד 20 מילים. אפשר אימוג׳י אחד בתחילת בולט כשהוא מוסיף משמעות (✅ הוחלט, ⚠️ תקוע או דחוף, 📅 מועד, 🚀 השקה).',
+  '- סדר את השיחות מהחשובה ביותר לפחות. דלג על שיחות שהיו בהן רק שיחת חולין או בדיחות.',
+  '- שורה ריקה בין בלוקים. בלי פסקאות ארוכות, בלי סיפור, בלי כותרת כללית ובלי תאריך (מוסיפים אותם בנפרד). בסך הכל עד 1800 תווים.',
+  '- אל תמציא עובדות ואל תצטט הודעות ארוכות.',
 ].join('\n')
 
 export interface SlackDigestRunResult {
@@ -123,7 +134,8 @@ export async function runSlackDailyDigest(
     model = await (deps.generate ?? generateDailyDigestModel)(
       busy.map((g) => ({ name: g.name, label: g.labelName ?? KIND_LABEL.channel!, priority: g.priority, messages: g.messages })),
       SLACK_DAILY_DIGEST_PROMPT,
-      { contract: 'json' },
+      // The prompt owns the layout (sections + bullets); a JSON contract flattened it into one paragraph.
+      { contract: 'freeform' },
     )
   } catch (err) {
     return { ok: false, text: '', actionCount: 0, error: err instanceof Error ? err.message : 'Slack digest failed' }
@@ -131,7 +143,24 @@ export async function runSlackDailyDigest(
   const arranged = arrangeDailyDigest({ dateLabel, groups, model })
   const plain = renderDailyDigestPlain(arranged, SLACK_DIGEST_TITLE)
   const markdown = renderDailyDigestMarkdown(arranged, SLACK_DIGEST_TITLE)
-  return deliver(db, plain, markdown, SLACK_DIGEST_TITLE, arranged.actions.length, deps.deliver !== false)
+  const actionCount = arranged.passthrough ? countTodoBullets(arranged.narrative) : arranged.actions.length
+  return deliver(db, plain, markdown, SLACK_DIGEST_TITLE, actionCount, deps.deliver !== false)
+}
+
+/** Bullets under the `לטפל` heading of a passthrough digest. */
+export function countTodoBullets(narrative: string): number {
+  let inTodo = false
+  let n = 0
+  for (const raw of narrative.split('\n')) {
+    const line = raw.trim()
+    if (!line) continue
+    if (/^(?:#{1,6}\s+|\*)[^•\-]*$/.test(line) && !/^[-•*+]\s/.test(line)) {
+      inTodo = line.includes('לטפל')
+      continue
+    }
+    if (inTodo && /^[•\-*+]\s+/.test(line)) n++
+  }
+  return n
 }
 
 async function deliver(

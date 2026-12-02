@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { slackChannels, slackMembers, slackMessages, userSettings } from '@ak-system/database'
 import { getTestDb, resetDb } from '../test-utils'
-import { runSlackDailyDigest, SLACK_DIGEST_TITLE } from './slack-daily-digest'
+import { countTodoBullets, runSlackDailyDigest, SLACK_DIGEST_TITLE } from './slack-daily-digest'
 
 const NOW = new Date()
 const iso = NOW.toISOString()
@@ -43,12 +43,18 @@ describe('runSlackDailyDigest', () => {
       msg('m4', 'C2', 'UBOB', 'Bob', 'company news'),
     ])
     let seen: { name: string; label: string; messages: { senderName: string }[] }[] = []
+    let contract: string | undefined
     const r = await runSlackDailyDigest(db, {
       now: NOW,
       deliver: false,
-      generate: async (groups) => {
+      generate: async (groups, prompt, options) => {
         seen = groups
-        return { actions: [{ text: 'לאשר תקציב לדנה', source: 'Dana Levi' }], narrative: '💼 השחרור זז לחמישי.' }
+        contract = options?.contract
+        return {
+          actions: [],
+          passthrough: true,
+          narrative: '*📌 לטפל*\n• לאשר תקציב לדנה — Dana Levi\n\n*💬 מה קרה*\n*#launch-team*\n• 🚀 השחרור זז לחמישי',
+        }
       },
     })
     expect(seen.map((g) => g.name).sort()).toEqual(['#launch-team', 'Dana Levi'])
@@ -57,6 +63,17 @@ describe('runSlackDailyDigest', () => {
     expect(r.text.startsWith(SLACK_DIGEST_TITLE)).toBe(true)
     expect(r.text).toContain('לאשר תקציב לדנה')
     expect(r.actionCount).toBe(1)
+    // The structured layout comes from the prompt, so the model must not be forced into the JSON story.
+    expect(contract).toBe('freeform')
+    // Sections and bullets stay on their own lines (not flattened into a paragraph).
+    expect(r.text).toContain('*📌 לטפל*\n• לאשר תקציב לדנה')
+    expect(r.text).toContain('\n\n*💬 מה קרה*\n*#launch-team*\n• 🚀')
+  })
+
+  it('counts only the bullets under the to-do heading', () => {
+    expect(countTodoBullets('*📌 לטפל*\n• a\n• b\n\n*💬 מה קרה*\n*#x*\n• c')).toBe(2)
+    expect(countTodoBullets('*💬 מה קרה*\n*#x*\n• c')).toBe(0)
+    expect(countTodoBullets('## 📌 לטפל\n- a')).toBe(1)
   })
 
   it('warns instead of staying silent when the last sync failed', async () => {
