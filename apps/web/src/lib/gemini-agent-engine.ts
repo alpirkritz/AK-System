@@ -16,6 +16,7 @@ import {
   sanitizeChatHistory,
   type ChatTurn,
 } from './gemini-config'
+import { DIGEST_LAYOUT_PROMPT, splitRunOnDigest } from './digest-layout'
 import { formatNotionContextForPrompt, getNotionContext } from './notion'
 import { getMemoryPromptBlock } from './agent-memory'
 import type { AgentNotifyChannel } from './agent-notifications'
@@ -281,6 +282,8 @@ async function buildSystemInstruction(
     '## WhatsApp query tools',
     'query_whatsapp_group, summarize_whatsapp_groups and whatsapp_now return structured DB facts (message counts, top senders, recent lines) — YOU write the Hebrew briefing from them. When messageCount=0 or empty=true, say "אין הודעות [בטווח הזה]". Always state the rangeLabel.',
     'Time-anchored WhatsApp questions MUST carry time arguments: "היום"/"today" → window="today"; "אתמול"/"yesterday" → window="yesterday"; "בין 14 ל-16" → sinceHour=14, untilHour=16 (24h, Israel time); "מהבוקר" → window="today", sinceHour=6.',
+    '',
+    DIGEST_LAYOUT_PROMPT,
     '',
     '## Agent feedback',
     'When the user describes a correction or complaint about how an automated agent behaved (not a one-off request), call log_agent_feedback with the matching agentId and their verbatim wording. Then confirm using the `note` the tool returns (it names the suggested rule; the user applies it on the agents screen). In English: "Logged for <agentId> — suggested rule: …, apply it on the agents screen". Never imply the behavior already changed.',
@@ -928,7 +931,7 @@ async function runChatLoop(
   })
 
   return {
-    text: finalText,
+    text: splitRunOnDigest(finalText),
     finishReason: inspection.finishReason,
     blockReason: inspection.blockReason,
     toolsCalled: Array.from(toolsCalled),

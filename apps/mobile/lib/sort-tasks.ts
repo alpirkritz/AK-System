@@ -84,3 +84,103 @@ export function limitTaskGroups<T>(
   }
   return out
 }
+
+// ── Sort keys (mirror of apps/web/src/lib/sort-keys.ts) ───────────────────────
+
+export const TASK_SORT_KEYS = [
+  'priority_high',
+  'priority_low',
+  'due_asc',
+  'due_desc',
+  'status_workflow',
+  'status_reverse',
+  'created_desc',
+  'created_asc',
+] as const
+
+export type TaskSortKey = (typeof TASK_SORT_KEYS)[number]
+
+export const TASK_SORT_LABELS: Record<TaskSortKey, string> = {
+  priority_high: 'עדיפות (גבוהה קודם)',
+  priority_low: 'עדיפות (נמוכה קודם)',
+  due_asc: 'תאריך יעד (קרוב)',
+  due_desc: 'תאריך יעד (רחוק)',
+  status_workflow: 'סטטוס (זרימת עבודה)',
+  status_reverse: 'סטטוס (הפוך)',
+  created_desc: 'נוצר (חדשות קודם)',
+  created_asc: 'נוצר (ישנות קודם)',
+}
+
+export type TaskSortPref = { primary: TaskSortKey; thenBy: TaskSortKey | 'none' }
+
+/** Web defaults: tasks page by priority then due; dashboard by due then priority. */
+export const DEFAULT_TASKS_PAGE_SORT: TaskSortPref = { primary: 'priority_high', thenBy: 'due_asc' }
+export const DEFAULT_DASHBOARD_SORT: TaskSortPref = { primary: 'due_asc', thenBy: 'priority_high' }
+
+/** Accepts whatever `settings.listSort.get` returned; falls back when it is missing or unknown. */
+export function parseTaskSortPref(value: unknown, fallback: TaskSortPref): TaskSortPref {
+  const raw = value as { primary?: unknown; thenBy?: unknown } | null | undefined
+  const isKey = (k: unknown): k is TaskSortKey =>
+    typeof k === 'string' && (TASK_SORT_KEYS as readonly string[]).includes(k)
+  if (!raw || !isKey(raw.primary)) return fallback
+  return { primary: raw.primary, thenBy: isKey(raw.thenBy) ? raw.thenBy : 'none' }
+}
+
+const STATUS_RANK: Record<string, number> = {
+  not_started: 0,
+  pending: 1,
+  in_progress: 2,
+  blocked: 3,
+  done: 4,
+  cancelled: 5,
+}
+
+type SortableTask = {
+  id?: string
+  priority?: string | null
+  dueDate?: string | null
+  status?: string | null
+  createdAt?: string | null
+}
+
+function compareByKey(a: SortableTask, b: SortableTask, key: TaskSortKey): number {
+  const priority = (t: SortableTask) => PRIORITY_RANK[t.priority ?? 'medium'] ?? 1
+  const status = (t: SortableTask) => STATUS_RANK[t.status ?? 'not_started'] ?? 99
+  const day = (t: SortableTask) => t.dueDate?.slice(0, 10) || ''
+  switch (key) {
+    case 'priority_high':
+      return priority(a) - priority(b)
+    case 'priority_low':
+      return priority(b) - priority(a)
+    case 'due_asc':
+      return (day(a) || '9999-12-31').localeCompare(day(b) || '9999-12-31')
+    case 'due_desc': {
+      // Tasks without a due date stay last in both directions.
+      if (!day(a) !== !day(b)) return day(a) ? -1 : 1
+      return day(b).localeCompare(day(a))
+    }
+    case 'status_workflow':
+      return status(a) - status(b)
+    case 'status_reverse':
+      return status(b) - status(a)
+    case 'created_desc':
+      return (b.createdAt ?? '').localeCompare(a.createdAt ?? '')
+    case 'created_asc':
+      return (a.createdAt ?? '').localeCompare(b.createdAt ?? '')
+  }
+}
+
+/** Primary key, then the tie-breaker, then id so the order is stable between renders. */
+export function sortTasksBy<T>(tasks: T[], pref: TaskSortPref): T[] {
+  return [...tasks].sort((left, right) => {
+    const a = left as SortableTask
+    const b = right as SortableTask
+    const first = compareByKey(a, b, pref.primary)
+    if (first !== 0) return first
+    if (pref.thenBy !== 'none' && pref.thenBy !== pref.primary) {
+      const second = compareByKey(a, b, pref.thenBy)
+      if (second !== 0) return second
+    }
+    return (a.id ?? '').localeCompare(b.id ?? '')
+  })
+}

@@ -4,8 +4,8 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
 } from 'react-native'
+import { Text } from './Text'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Stack, useRouter } from 'expo-router'
 import { KeyboardSafe } from './KeyboardSafe'

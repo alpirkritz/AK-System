@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Pressable, StyleSheet, View } from 'react-native'
+import { Text } from '../../../components/Text'
 import * as Notifications from 'expo-notifications'
 import { API_URL, registerFcmPushToken, sendTestPush } from '../../../lib/api'
 import { useAuth } from '../../../lib/auth'
@@ -126,7 +127,7 @@ const styles = StyleSheet.create({
   },
   button: {
     backgroundColor: colors.surface,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.border,
     paddingVertical: 14,

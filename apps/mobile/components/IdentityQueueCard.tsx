@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Alert, Pressable, StyleSheet, View } from 'react-native'
+import { Text, TextInput } from './Text'
 import { useAuth } from '../lib/auth'
 import {
   answerIdentityQueue, fetchIdentityQueueCount, fetchIdentityQueueNext, fetchPeople,
@@ -110,15 +111,16 @@ export function IdentityQueueCard() {
 }
 
 const styles = StyleSheet.create({
-  card: { marginHorizontal: 12, marginTop: 8, gap: 6 },
+  // Sits inside the people list, which already has the side padding.
+  card: { marginTop: 8, marginBottom: 8, gap: 6 },
   question: { color: colors.text, fontSize: 15, textAlign: 'right', writingDirection: 'rtl' },
   meta: { color: colors.textMuted, fontSize: 12, textAlign: 'right', writingDirection: 'rtl' },
   actions: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, marginTop: 4 },
-  btn: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingVertical: 6, paddingHorizontal: 14 },
+  btn: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, minHeight: 44, justifyContent: 'center', paddingHorizontal: 14 },
   primary: { backgroundColor: colors.accent, borderColor: colors.accent },
   btnText: { color: colors.text, fontSize: 13, writingDirection: 'rtl' },
   primaryText: { color: colors.bg, fontSize: 13, fontWeight: '600' },
   picker: { gap: 6, marginTop: 4 },
-  input: { borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, color: colors.text, writingDirection: 'rtl' },
-  match: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, alignItems: 'flex-end' },
+  input: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: colors.surfaceHover, minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, color: colors.text, writingDirection: 'rtl' },
+  match: { minHeight: 44, justifyContent: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, alignItems: 'flex-end' },
 })

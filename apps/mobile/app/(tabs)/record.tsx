@@ -9,12 +9,13 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native'
+import { Text } from '../../components/Text'
 import { useLocalSearchParams, useNavigation, useRouter, type Href } from 'expo-router'
 import { useBringFocusedFieldIntoView } from '../../components/KeyboardSafe'
 import { RecordingContextEditor } from '../../components/RecordingContextEditor'
+import { RecentRecordings, RecordingSpeakers, RecordingTranscript } from '../../components/RecordingExtras'
 import {
   RecordingPresets,
   requestRecordingPermissionsAsync,
@@ -41,6 +42,7 @@ import {
   type PendingUpload,
 } from '../../lib/pending-recordings'
 import { colors } from '../../lib/theme'
+import { hasTranscriptGaps } from '../../lib/transcript'
 import {
   attachVoiceToMeeting,
   fetchAttachCandidates,
@@ -184,6 +186,9 @@ function RecordingResult({ token, recordingId }: { token: string; recordingId: s
 
   const stuck = isVoiceStuck(rec)
   const targetMeetingId = rec.meetingId
+  // A long recording whose later chunks failed to transcribe still shows as completed, with the
+  // analysis covering only what was transcribed — offer to transcribe it again (same as web).
+  const hasGaps = hasTranscriptGaps((rec as MobileVoiceRecording & { transcriptText?: string | null }).transcriptText)
   // A placeholder meeting isn't a real link, so it keeps showing the plain candidate list.
   const linkedToMeeting = rec.meetingLink === 'chosen' || rec.meetingLink === 'auto'
 
@@ -255,6 +260,22 @@ function RecordingResult({ token, recordingId }: { token: string; recordingId: s
         </View>
       ) : null}
 
+      {rec.status === 'completed' && hasGaps ? (
+        <View style={styles.block}>
+          <Text style={styles.warning} accessibilityRole="alert">
+            חלק מההקלטה לא תומלל, והניתוח מכסה רק את מה שתומלל.
+          </Text>
+          <Pressable
+            style={[styles.secondaryBtn, retrying && styles.disabled]}
+            disabled={retrying}
+            onPress={() => void onRetry()}
+            accessibilityRole="button"
+          >
+            <Text style={styles.secondaryBtnText}>{retrying ? 'מתחיל…' : 'תמלל מחדש את כל ההקלטה'}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {rec.status === 'completed' && analysis ? (
         <View style={styles.block}>
           {analysis.keyInsight ? <Text style={styles.body}>{analysis.keyInsight}</Text> : null}
@@ -274,6 +295,17 @@ function RecordingResult({ token, recordingId }: { token: string; recordingId: s
           ) : null}
         </View>
       ) : null}
+
+      {rec.status === 'completed' ? (
+        <RecordingSpeakers
+          token={token}
+          recordingId={recordingId}
+          recordingPeople={rec.people}
+          onSaved={() => void load()}
+        />
+      ) : null}
+
+      {rec.status === 'completed' ? <RecordingTranscript token={token} recordingId={recordingId} /> : null}
 
       {rec.status === 'completed' && linkedToMeeting && !showCandidates ? (
         <View style={styles.autoMatchBanner}>
@@ -383,6 +415,8 @@ export default function RecordScreen() {
   const [showMeetingChangePicker, setShowMeetingChangePicker] = useState(false)
   const phaseRef = useRef(phase)
   const scrollRef = useRef<ScrollView>(null)
+  /** Top of the result card inside the scroll content, for scrolling a reopened recording into view. */
+  const resultY = useRef(0)
   useBringFocusedFieldIntoView(scrollRef)
   phaseRef.current = phase
 
@@ -733,6 +767,20 @@ export default function RecordScreen() {
 
   const active = phase === 'recording' || phase === 'paused'
 
+  /**
+   * Reopens a past recording's result from "הקלטות אחרונות". The screen goes back to idle first,
+   * so the "save people and project" button of a just-uploaded recording can never write this
+   * screen's editor state onto the older recording.
+   */
+  const openPastRecording = (id: string) => {
+    setMessage(null)
+    setSavedContext(false)
+    if (phase === 'result') setPhase('consent')
+    setRecordingId(id)
+    // The result card mounts above the list; bring it into view once it has a position.
+    setTimeout(() => scrollRef.current?.scrollTo({ y: Math.max(0, resultY.current - 8), animated: true }), 300)
+  }
+
   return (
     <ScrollView
       ref={scrollRef}
@@ -1045,7 +1093,19 @@ export default function RecordScreen() {
 
       {message ? <Text style={styles.error} accessibilityRole="alert">{message}</Text> : null}
 
-      {recordingId && token ? <RecordingResult key={recordingId} token={token} recordingId={recordingId} /> : null}
+      {recordingId && token ? (
+        <View
+          onLayout={(e) => {
+            resultY.current = e.nativeEvent.layout.y
+          }}
+        >
+          <RecordingResult key={recordingId} token={token} recordingId={recordingId} />
+        </View>
+      ) : null}
+
+      {token && (phase === 'consent' || phase === 'result') ? (
+        <RecentRecordings token={token} activeId={recordingId} refreshKey={recordingId} onOpen={openPastRecording} />
+      ) : null}
 
       {phase === 'result' ? (
         <Pressable onPress={() => router.back()} accessibilityRole="button">
@@ -1066,7 +1126,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceCard,
     borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     padding: 16,
     gap: 12,
   },
@@ -1101,7 +1161,7 @@ const styles = StyleSheet.create({
   checkmark: { color: colors.bg, fontSize: 15, fontWeight: '700' },
   primaryBtn: {
     minHeight: 48,
-    borderRadius: 12,
+    borderRadius: 8,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1111,7 +1171,7 @@ const styles = StyleSheet.create({
   primaryBtnText: { color: colors.bg, fontSize: 16, fontWeight: '700' },
   secondaryBtn: {
     minHeight: 48,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.border,
     alignItems: 'center',
@@ -1176,7 +1236,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 10,
+    borderRadius: 8,
     paddingHorizontal: 12,
     color: colors.text,
     backgroundColor: colors.surface,

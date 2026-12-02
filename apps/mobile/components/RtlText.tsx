@@ -1,4 +1,5 @@
-import { Text, StyleSheet, type TextProps } from 'react-native'
+import { StyleSheet, type TextProps } from 'react-native'
+import { Text } from './Text'
 import { colors } from '../lib/theme'
 
 /** Text primitive with RTL alignment + writing direction and the default body color. */

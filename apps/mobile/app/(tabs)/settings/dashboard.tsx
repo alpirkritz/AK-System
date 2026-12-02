@@ -1,6 +1,7 @@
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useRef, useState } from 'react'
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, StyleSheet, View } from 'react-native'
+import { Text } from '../../../components/Text'
 import { ListRow } from '../../../components/ListRow'
 import { SectionHeader } from '../../../components/SectionHeader'
 import { useAuth } from '../../../lib/auth'
@@ -132,7 +133,7 @@ const styles = StyleSheet.create({
   section: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8 },
   group: {
     marginHorizontal: 12,
-    borderRadius: 14,
+    borderRadius: 12,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: colors.border,

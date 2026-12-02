@@ -5,9 +5,9 @@ import {
   Pressable,
   RefreshControl,
   StyleSheet,
-  Text,
   View,
 } from 'react-native'
+import { Text, TextInput } from '../../components/Text'
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Card } from '../../components/Card'
@@ -15,53 +15,85 @@ import { EmptyState } from '../../components/EmptyState'
 import { FilterChips } from '../../components/FilterChips'
 import { useAuth } from '../../lib/auth'
 import {
-  createMeeting,
-  fetchMeetings,
+  fetchMeetingTypes,
+  fetchPeople,
+  fetchProjects,
   syncMeetingsFromCalendar,
-  type MobileMeeting,
+  type MobileMeetingType,
+  type MobilePerson,
+  type MobileProject,
 } from '../../lib/data'
+import { fetchMeetingsFull, type MobileMeetingFull } from '../../lib/data-meetings'
 import {
   emptyMeetingsCopy,
   endDateForWindow,
   meetingWindowPhrase,
   parseMeetingWindow,
 } from '../../lib/dashboard-window'
-import { colors } from '../../lib/theme'
+import {
+  DAYS_HE,
+  NO_DATE,
+  formatMeetingTitle,
+  formatTimeRange,
+  groupPastMeetings,
+  groupUpcomingMeetings,
+  isPastMeeting,
+  isThisWeekMeeting,
+  isTodayMeeting,
+  meetingMatchesSearch,
+  meetingStartMs,
+  parseDayKey,
+} from '../../lib/meeting-time'
+import { colors, radius } from '../../lib/theme'
 
-function isPast(date: string, time: string): boolean {
-  const [h = 0, m = 0] = (time || '00:00').split(':').map(Number)
-  const dt = new Date(date + 'T00:00:00')
-  dt.setHours(h, m, 0, 0)
-  return dt < new Date()
+type TabKey = 'upcoming' | 'past' | 'needs-date'
+type QuickFilter = 'all' | 'today' | 'week' | 'with-tasks'
+
+type ListItem =
+  | { kind: 'header'; key: string; label: string; count: number }
+  | { kind: 'meeting'; key: string; meeting: MobileMeetingFull }
+
+const TYPE_FALLBACK_COLOR = '#8b5cf6'
+const MAX_AVATARS = 4
+
+function firstParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value
 }
 
-function todayDateInput(): string {
-  const d = new Date()
-  const month = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${d.getFullYear()}-${month}-${day}`
+function shortDate(value: string): string {
+  const date = parseDayKey(value)
+  return date ? date.toLocaleDateString('he-IL') : value
 }
 
 export default function MeetingsScreen() {
   const { token } = useAuth()
   const router = useRouter()
   const insets = useSafeAreaInsets()
-  const { focus, window: windowParam } = useLocalSearchParams<{
+  const params = useLocalSearchParams<{
     focus?: string
     window?: string | string[]
+    new?: string | string[]
   }>()
-  const meetingWindow = parseMeetingWindow(windowParam)
-  const listRef = useRef<FlatList<MobileMeeting>>(null)
+  const focus = firstParam(params.focus)
+  const newParam = firstParam(params.new)
+  const meetingWindow = parseMeetingWindow(params.window)
+  const listRef = useRef<FlatList<ListItem>>(null)
 
-  const [meetings, setMeetings] = useState<MobileMeeting[]>([])
+  const [meetings, setMeetings] = useState<MobileMeetingFull[]>([])
+  const [people, setPeople] = useState<MobilePerson[]>([])
+  const [projects, setProjects] = useState<MobileProject[]>([])
+  const [meetingTypes, setMeetingTypes] = useState<MobileMeetingType[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'upcoming' | 'past'>('upcoming')
+  const [activeTab, setActiveTab] = useState<TabKey>('upcoming')
+  const [search, setSearch] = useState('')
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>('all')
   const [recurringOnly, setRecurringOnly] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [syncMessage, setSyncMessage] = useState<string | null>(null)
-  const [creating, setCreating] = useState(false)
+  // Re-evaluated on every load so "past" follows the clock.
+  const [now, setNow] = useState(() => new Date())
   const hasLoadedOnce = useRef(false)
 
   const load = useCallback(
@@ -70,7 +102,18 @@ export default function MeetingsScreen() {
       mode === 'refresh' ? setRefreshing(true) : setLoading(true)
       setError(null)
       try {
-        setMeetings(await fetchMeetings(token))
+        // Names for badges and search; the list still works when one of them fails.
+        const [list, contacts, projectList, typeList] = await Promise.all([
+          fetchMeetingsFull(token),
+          fetchPeople(token).catch(() => null),
+          fetchProjects(token).catch(() => null),
+          fetchMeetingTypes(token).catch(() => null),
+        ])
+        setMeetings(list)
+        if (contacts) setPeople(contacts)
+        if (projectList) setProjects(projectList)
+        if (typeList) setMeetingTypes(typeList)
+        setNow(new Date())
         hasLoadedOnce.current = true
       } catch (err) {
         setError(err instanceof Error ? err.message : 'טעינת הפגישות נכשלה')
@@ -89,41 +132,90 @@ export default function MeetingsScreen() {
     }, [token, load]),
   )
 
+  // Dashboard "new meeting" shortcut (`/meetings?new=1`): open the form once, then drop the
+  // param so coming back to this tab does not open it again.
+  useEffect(() => {
+    if (newParam !== '1') return
+    router.setParams({ new: undefined })
+    router.push('/meeting/new' as Href)
+  }, [newParam, router])
+
+  const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people])
+  const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects])
+  const typesById = useMemo(() => new Map(meetingTypes.map((t) => [t.id, t])), [meetingTypes])
+
+  /** Search + the filters that apply to every tab. */
+  const matchesCommon = useCallback(
+    (m: MobileMeetingFull) => {
+      if (recurringOnly && !m.recurring) return false
+      if (quickFilter === 'with-tasks' && (m.taskIds?.length ?? 0) === 0) return false
+      if (!search.trim()) return true
+      return meetingMatchesSearch(
+        {
+          title: m.title,
+          peopleNames: (m.peopleIds ?? []).map((pid) => peopleById.get(pid)?.name ?? ''),
+          projectName: m.projectId ? projectsById.get(m.projectId)?.name : null,
+        },
+        search,
+      )
+    },
+    [recurringOnly, quickFilter, search, peopleById, projectsById],
+  )
+
+  const { upcomingAll, pastAll, needsDateAll } = useMemo(() => {
+    const dated = meetings.filter((m) => m.date !== NO_DATE)
+    const byStart = (a: MobileMeetingFull, b: MobileMeetingFull) =>
+      meetingStartMs(a.date, a.time) - meetingStartMs(b.date, b.time)
+    return {
+      upcomingAll: dated.filter((m) => !isPastMeeting(m.date, m.time, m.endTime, now)).sort(byStart),
+      pastAll: dated.filter((m) => isPastMeeting(m.date, m.time, m.endTime, now)).sort((a, b) => byStart(b, a)),
+      needsDateAll: meetings.filter((m) => m.date === NO_DATE),
+    }
+  }, [meetings, now])
+
+  // Upcoming before the היום / השבוע quick filter — the chip counts come from here.
+  const upcomingBase = useMemo(() => {
+    const end = meetingWindow ? endDateForWindow(meetingWindow, now) : null
+    return upcomingAll.filter((m) => (end ? m.date <= end : true)).filter(matchesCommon)
+  }, [upcomingAll, meetingWindow, matchesCommon, now])
+
   const upcoming = useMemo(() => {
-    const end = meetingWindow ? endDateForWindow(meetingWindow) : null
-    return meetings
-      .filter((m) => !isPast(m.date, m.time))
-      .filter((m) => (end ? m.date <= end : true))
-      .filter((m) => (recurringOnly ? m.recurring : true))
-      .sort(
-        (a, b) =>
-          new Date(a.date + 'T' + (a.time || '00:00')).getTime() -
-          new Date(b.date + 'T' + (b.time || '00:00')).getTime(),
-      )
-  }, [meetings, recurringOnly, meetingWindow])
+    if (quickFilter === 'today') return upcomingBase.filter((m) => isTodayMeeting(m, now))
+    if (quickFilter === 'week') return upcomingBase.filter((m) => isThisWeekMeeting(m, now))
+    return upcomingBase
+  }, [upcomingBase, quickFilter, now])
 
-  const past = useMemo(() => {
-    return meetings
-      .filter((m) => isPast(m.date, m.time))
-      .filter((m) => (recurringOnly ? m.recurring : true))
-      .sort(
-        (a, b) =>
-          new Date(b.date + 'T' + (b.time || '00:00')).getTime() -
-          new Date(a.date + 'T' + (a.time || '00:00')).getTime(),
-      )
-  }, [meetings, recurringOnly])
+  const past = useMemo(() => pastAll.filter(matchesCommon), [pastAll, matchesCommon])
+  const needsDate = useMemo(() => needsDateAll.filter(matchesCommon), [needsDateAll, matchesCommon])
 
-  const displayedMeetings = activeTab === 'upcoming' ? upcoming : past
+  const todayCount = useMemo(() => upcomingBase.filter((m) => isTodayMeeting(m, now)).length, [upcomingBase, now])
+  const weekCount = useMemo(() => upcomingBase.filter((m) => isThisWeekMeeting(m, now)).length, [upcomingBase, now])
+
+  // The "חסר תאריך" tab disappears with its last meeting.
+  const tab: TabKey = activeTab === 'needs-date' && needsDateAll.length === 0 ? 'upcoming' : activeTab
+
+  const items = useMemo((): ListItem[] => {
+    if (tab === 'needs-date') {
+      return needsDate.map((meeting) => ({ kind: 'meeting', key: meeting.id, meeting }))
+    }
+    const sections = tab === 'upcoming' ? groupUpcomingMeetings(upcoming, now) : groupPastMeetings(past, now)
+    const out: ListItem[] = []
+    for (const section of sections) {
+      out.push({ kind: 'header', key: `h-${section.key}`, label: section.label, count: section.items.length })
+      for (const meeting of section.items) out.push({ kind: 'meeting', key: meeting.id, meeting })
+    }
+    return out
+  }, [tab, upcoming, past, needsDate, now])
 
   useEffect(() => {
-    if (!focus || upcoming.length === 0) return
-    const idx = upcoming.findIndex((m) => m.id === focus)
-    if (idx >= 0) {
-      setTimeout(() => {
-        listRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.3 })
-      }, 300)
-    }
-  }, [focus, upcoming])
+    if (!focus || tab !== 'upcoming') return
+    const idx = items.findIndex((item) => item.kind === 'meeting' && item.meeting.id === focus)
+    if (idx < 0) return
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.3 })
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [focus, items, tab])
 
   const onSync = async () => {
     if (!token || syncing) return
@@ -141,29 +233,124 @@ export default function MeetingsScreen() {
     }
   }
 
-  const onCreate = async () => {
-    if (!token || creating) return
-    setCreating(true)
-    setError(null)
-    try {
-      const meeting = await createMeeting(token, {
-        title: 'פגישה חדשה',
-        date: todayDateInput(),
-        time: '09:00',
-      })
-      router.push(`/meeting/${meeting.id}` as Href)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'יצירה נכשלה')
-    } finally {
-      setCreating(false)
-    }
-  }
+  const toggleQuick = (key: QuickFilter) => setQuickFilter((prev) => (prev === key ? 'all' : key))
 
   if (loading) {
     return (
       <View style={styles.center}>
         <ActivityIndicator color={colors.accent} />
       </View>
+    )
+  }
+
+  const filtered = Boolean(search.trim()) || quickFilter !== 'all' || recurringOnly
+  const emptyText = search.trim()
+    ? 'לא נמצאו פגישות התואמות לחיפוש'
+    : filtered
+      ? 'אין פגישות בפילטר זה'
+      : tab === 'upcoming'
+        ? meetingWindow
+          ? emptyMeetingsCopy(meetingWindow)
+          : 'אין פגישות קרובות'
+        : tab === 'past'
+          ? 'אין פגישות קודמות'
+          : 'אין פגישות ללא תאריך'
+
+  const chipItems = [
+    ...(tab === 'upcoming'
+      ? [
+          { key: 'today', label: `היום (${todayCount})` },
+          { key: 'week', label: `השבוע (${weekCount})` },
+        ]
+      : []),
+    { key: 'with-tasks', label: 'עם משימות' },
+    { key: 'recurring', label: '↻ חוזרות' },
+  ]
+  const selectedChips = [
+    ...(quickFilter !== 'all' ? [quickFilter] : []),
+    ...(recurringOnly ? ['recurring'] : []),
+  ]
+
+  const renderMeeting = (m: MobileMeetingFull) => {
+    const highlighted = focus === m.id
+    const isPast = tab === 'past'
+    const project = m.projectId ? projectsById.get(m.projectId) : undefined
+    const type = m.typeId ? typesById.get(m.typeId) : undefined
+    const typeColor = type?.color ?? TYPE_FALLBACK_COLOR
+    const attendees = (m.peopleIds ?? [])
+      .map((pid) => peopleById.get(pid))
+      .filter((p): p is MobilePerson => Boolean(p))
+    const taskCount = m.taskIds?.length ?? 0
+    const hasDate = m.date !== NO_DATE
+    return (
+      <Card
+        style={[styles.card, highlighted && styles.cardFocused]}
+        onPress={() => router.push(`/meeting/${m.id}` as Href)}
+        accessibilityLabel={`פגישה ${m.title}`}
+      >
+        <View style={styles.cardTop}>
+          <Text style={[styles.title, isPast && styles.titlePast]}>{formatMeetingTitle(m.title)}</Text>
+          {attendees.length > 0 ? (
+            <View style={styles.avatars}>
+              {attendees.slice(0, MAX_AVATARS).map((p) => {
+                const color = p.color ?? colors.accent
+                return (
+                  <View
+                    key={p.id}
+                    style={[styles.avatar, { backgroundColor: color + '22', borderColor: color + '33' }]}
+                  >
+                    <Text style={[styles.avatarText, { color }]}>{p.name.slice(0, 1)}</Text>
+                  </View>
+                )
+              })}
+              {attendees.length > MAX_AVATARS ? (
+                <Text style={styles.moreAvatars}>+{attendees.length - MAX_AVATARS}</Text>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+
+        {isPast || m.source === 'manual' || project || type ? (
+          <View style={styles.badgeRow}>
+            {isPast ? (
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>עבר</Text>
+              </View>
+            ) : null}
+            {m.source === 'manual' ? (
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>ידני</Text>
+              </View>
+            ) : null}
+            {project ? (
+              <View style={[styles.badge, styles.badgeAccent]}>
+                <Text style={[styles.badgeText, { color: colors.accent }]} numberOfLines={1}>
+                  📁 {project.name}
+                </Text>
+              </View>
+            ) : null}
+            {type ? (
+              <View style={[styles.badge, { backgroundColor: typeColor + '22', borderColor: typeColor + '33' }]}>
+                <Text style={[styles.badgeText, { color: typeColor }]} numberOfLines={1}>
+                  {type.name}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        <View style={styles.metaRow}>
+          <Text style={styles.meta}>
+            📅 {hasDate ? `${shortDate(m.date)} · ${formatTimeRange(m.time, m.endTime)}` : 'חסר תאריך'}
+          </Text>
+          {m.recurring ? (
+            <View style={styles.pill}>
+              <Text style={styles.pillText}>↻ {DAYS_HE[m.recurrenceDay ?? ''] ?? 'שבועי'}</Text>
+            </View>
+          ) : null}
+          <Text style={styles.meta}>◻ {taskCount} משימות</Text>
+        </View>
+      </Card>
     )
   }
 
@@ -192,33 +379,70 @@ export default function MeetingsScreen() {
 
       {syncMessage ? <Text style={styles.notice}>{syncMessage}</Text> : null}
 
+      <View style={styles.searchWrap}>
+        <TextInput
+          value={search}
+          onChangeText={setSearch}
+          placeholder="חיפוש פגישות..."
+          placeholderTextColor={colors.textFaint}
+          style={styles.searchInput}
+          textAlign="right"
+          returnKeyType="search"
+          autoCorrect={false}
+          accessibilityLabel="חיפוש פגישות"
+        />
+        {search ? (
+          <Pressable
+            onPress={() => setSearch('')}
+            style={styles.searchClear}
+            accessibilityRole="button"
+            accessibilityLabel="נקה חיפוש"
+          >
+            <Text style={styles.searchClearText}>×</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
       {/* Tab switcher */}
       <View style={styles.tabRow}>
-        <Pressable 
-          style={[styles.tab, activeTab === 'upcoming' && styles.tabActive]}
+        <Pressable
+          style={[styles.tab, tab === 'upcoming' && styles.tabActive]}
           onPress={() => setActiveTab('upcoming')}
           accessibilityRole="button"
           accessibilityLabel="הצג פגישות קרובות"
-          accessibilityState={{ selected: activeTab === 'upcoming' }}
+          accessibilityState={{ selected: tab === 'upcoming' }}
         >
-          <Text style={[styles.tabText, activeTab === 'upcoming' && styles.tabTextActive]}>
-            קרובות {upcoming.length > 0 && `(${upcoming.length})`}
+          <Text style={[styles.tabText, tab === 'upcoming' && styles.tabTextActive]}>
+            קרובות{upcoming.length > 0 ? ` (${upcoming.length})` : ''}
           </Text>
         </Pressable>
-        <Pressable 
-          style={[styles.tab, activeTab === 'past' && styles.tabActive]}
+        <Pressable
+          style={[styles.tab, tab === 'past' && styles.tabActive]}
           onPress={() => setActiveTab('past')}
           accessibilityRole="button"
           accessibilityLabel="הצג פגישות שעברו"
-          accessibilityState={{ selected: activeTab === 'past' }}
+          accessibilityState={{ selected: tab === 'past' }}
         >
-          <Text style={[styles.tabText, activeTab === 'past' && styles.tabTextActive]}>
-            עברו {past.length > 0 && `(${past.length})`}
+          <Text style={[styles.tabText, tab === 'past' && styles.tabTextActive]}>
+            עברו{past.length > 0 ? ` (${past.length})` : ''}
           </Text>
         </Pressable>
+        {needsDateAll.length > 0 ? (
+          <Pressable
+            style={[styles.tab, styles.tabWarning, tab === 'needs-date' && styles.tabWarningActive]}
+            onPress={() => setActiveTab('needs-date')}
+            accessibilityRole="button"
+            accessibilityLabel="הצג פגישות ללא תאריך"
+            accessibilityState={{ selected: tab === 'needs-date' }}
+          >
+            <Text style={[styles.tabText, styles.tabWarningText, tab === 'needs-date' && styles.tabTextActive]}>
+              ⚠️ חסר תאריך ({needsDateAll.length})
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
 
-      {meetingWindow ? (
+      {meetingWindow && tab === 'upcoming' ? (
         <Pressable
           onPress={() => router.setParams({ window: '' })}
           style={styles.windowBanner}
@@ -232,21 +456,23 @@ export default function MeetingsScreen() {
       ) : null}
 
       <FilterChips
-        items={[
-          { key: 'all', label: 'הכל' },
-          { key: 'recurring', label: '↻ חוזרות' },
-        ]}
-        selectedKey={recurringOnly ? 'recurring' : 'all'}
-        onSelect={(key) => setRecurringOnly(key === 'recurring')}
+        items={chipItems}
+        selectedKeys={selectedChips}
+        onSelect={(key) => {
+          if (key === 'recurring') setRecurringOnly((v) => !v)
+          else toggleQuick(key as QuickFilter)
+        }}
       />
 
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <FlatList
         ref={listRef}
-        data={displayedMeetings}
-        keyExtractor={(m) => m.id}
+        data={items}
+        keyExtractor={(item) => item.key}
         contentContainerStyle={[styles.list, { paddingBottom: 88 + insets.bottom }]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={() => load('refresh')} tintColor={colors.accent} />
         }
@@ -255,57 +481,26 @@ export default function MeetingsScreen() {
             listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: true })
           }, 100)
         }}
-        ListEmptyComponent={
-          <EmptyState
-            icon="📅"
-            text={
-              activeTab === 'upcoming'
-                ? recurringOnly
-                  ? 'אין פגישות חוזרות קרובות'
-                  : meetingWindow
-                    ? emptyMeetingsCopy(meetingWindow)
-                    : 'אין פגישות קרובות'
-                : recurringOnly
-                  ? 'אין פגישות חוזרות קודמות'
-                  : 'אין פגישות קודמות'
-            }
-          />
-        }
-        renderItem={({ item }) => {
-          const highlighted = focus === item.id
-          return (
-            <Card
-              style={[styles.card, highlighted && styles.cardFocused]}
-              onPress={() => router.push(`/meeting/${item.id}` as Href)}
-              accessibilityLabel={`פגישה ${item.title}`}
-            >
-              <View style={styles.cardHeader}>
-                <Text style={styles.title}>{item.title}</Text>
-                {item.recurring ? (
-                  <View style={styles.recurringBadge}>
-                    <Text style={styles.recurringText}>↻</Text>
-                  </View>
-                ) : null}
-              </View>
-              <Text style={styles.meta}>
-                {new Date(item.date + 'T00:00:00').toLocaleDateString('he-IL')} · {item.time}
-              </Text>
-              {(item.peopleIds?.length ?? 0) > 0 && (
-                <Text style={styles.people}>{item.peopleIds!.length} משתתפים</Text>
-              )}
-            </Card>
+        ListEmptyComponent={<EmptyState icon="📅" text={emptyText} />}
+        renderItem={({ item }) =>
+          item.kind === 'header' ? (
+            <View style={styles.sectionHeader} accessibilityRole="header">
+              <Text style={styles.sectionTitle}>{item.label}</Text>
+              <Text style={styles.sectionCount}>{item.count}</Text>
+            </View>
+          ) : (
+            renderMeeting(item.meeting)
           )
-        }}
+        }
       />
 
       <Pressable
         style={[styles.fab, { bottom: 16 + insets.bottom }]}
-        onPress={() => void onCreate()}
-        disabled={creating}
+        onPress={() => router.push('/meeting/new' as Href)}
         accessibilityRole="button"
-        accessibilityLabel="הוסף פגישה"
+        accessibilityLabel="פגישה חדשה"
       >
-        <Text style={styles.fabPlus}>{creating ? '…' : '+'}</Text>
+        <Text style={styles.fabPlus}>+</Text>
       </Pressable>
     </View>
   )
@@ -321,7 +516,7 @@ const styles = StyleSheet.create({
     gap: 8,
     minHeight: 44,
     paddingHorizontal: 16,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.border,
     justifyContent: 'center',
@@ -336,19 +531,44 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 8,
   },
+  searchWrap: { paddingHorizontal: 16, paddingTop: 10, justifyContent: 'center' },
+  searchInput: {
+    backgroundColor: colors.surfaceHover,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.input,
+    // Room for the clear button on the left edge.
+    paddingLeft: 44,
+    paddingRight: 14,
+    paddingVertical: 10,
+    minHeight: 44,
+    color: colors.text,
+    fontSize: 15,
+    writingDirection: 'rtl',
+  },
+  searchClear: {
+    position: 'absolute',
+    left: 16,
+    bottom: 0,
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchClearText: { color: colors.textMuted, fontSize: 22, lineHeight: 26 },
   tabRow: {
     flexDirection: 'row-reverse',
     gap: 8,
     paddingHorizontal: 16,
     paddingTop: 8,
-    paddingBottom: 12,
+    paddingBottom: 8,
   },
   tab: {
     flex: 1,
     maxWidth: 180,
     minHeight: 44,
     paddingVertical: 10,
-    paddingHorizontal: 16,
+    paddingHorizontal: 10,
     borderRadius: 12,
     backgroundColor: colors.surface,
     alignItems: 'center',
@@ -357,11 +577,15 @@ const styles = StyleSheet.create({
   tabActive: {
     backgroundColor: colors.accent,
   },
+  tabWarning: { borderWidth: 1, borderColor: colors.warning },
+  tabWarningActive: { backgroundColor: colors.warning },
+  tabWarningText: { color: colors.warning },
   tabText: {
     color: colors.textMuted,
     fontSize: 14,
     fontWeight: '500',
     writingDirection: 'rtl',
+    textAlign: 'center',
   },
   tabTextActive: {
     color: colors.bg,
@@ -381,26 +605,63 @@ const styles = StyleSheet.create({
     writingDirection: 'rtl',
   },
   list: { paddingHorizontal: 16, flexGrow: 1 },
-  card: { padding: 16, marginBottom: 10 },
-  cardFocused: { borderColor: colors.accent, borderWidth: 2 },
-  cardHeader: {
+  sectionHeader: {
     flexDirection: 'row-reverse',
     alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    marginBottom: 8,
+  },
+  sectionTitle: {
+    color: colors.textFaint,
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  sectionCount: { color: colors.textFaint, fontSize: 12 },
+  card: { padding: 14, marginBottom: 10, gap: 8 },
+  cardFocused: { borderColor: colors.accent, borderWidth: 2 },
+  cardTop: {
+    flexDirection: 'row-reverse',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 8,
   },
   title: { color: colors.text, fontSize: 16, fontWeight: '600', flex: 1, textAlign: 'right', writingDirection: 'rtl' },
-  recurringBadge: {
+  titlePast: { color: '#c5d0e6' },
+  avatars: { flexDirection: 'row-reverse', alignItems: 'center', gap: 4 },
+  avatar: {
     width: 26,
     height: 26,
     borderRadius: 13,
-    backgroundColor: colors.accent + '22',
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  recurringText: { color: colors.accent, fontSize: 14 },
-  meta: { color: colors.textMuted, fontSize: 13, textAlign: 'right', marginTop: 6 },
-  people: { color: colors.textMuted, fontSize: 12, textAlign: 'right', marginTop: 4 },
+  avatarText: { fontSize: 11, fontWeight: '700' },
+  moreAvatars: { color: colors.textFaint, fontSize: 11 },
+  badgeRow: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 },
+  badge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: '#ffffff10',
+    maxWidth: '100%',
+  },
+  badgeAccent: { backgroundColor: colors.accent + '22', borderColor: colors.accent + '33' },
+  badgeText: { color: colors.textMuted, fontSize: 10, writingDirection: 'rtl' },
+  metaRow: { flexDirection: 'row-reverse', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
+  meta: { color: colors.textFaint, fontSize: 12, textAlign: 'right', writingDirection: 'rtl' },
+  pill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    backgroundColor: colors.pill,
+  },
+  pillText: { color: colors.textMuted, fontSize: 11, writingDirection: 'rtl' },
   error: { color: colors.error, textAlign: 'center', padding: 8, writingDirection: 'rtl' },
   fab: {
     position: 'absolute',

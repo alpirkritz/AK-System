@@ -1,4 +1,5 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Text } from './Text'
 import { colors } from '../lib/theme'
 
 export type FilterChipItem = {
@@ -36,7 +37,7 @@ export function FilterChips({ items, selectedKey, selectedKeys, onSelect, scroll
         onPress={() => onSelect(item.key)}
         accessibilityRole="button"
         accessibilityState={{ selected: active }}
-        style={[styles.chip, active && { backgroundColor: color + '22', borderColor: color }]}
+        style={[styles.chip, active && { backgroundColor: color + '22', borderColor: color + '88' }]}
       >
         <Text style={[styles.chipText, active && { color, fontWeight: '600' }]}>
           {item.label}
@@ -92,5 +93,5 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     justifyContent: 'center',
   },
-  chipText: { color: colors.textMuted, fontSize: 13, writingDirection: 'rtl' },
+  chipText: { color: colors.textNav, fontSize: 13, writingDirection: 'rtl' },
 })

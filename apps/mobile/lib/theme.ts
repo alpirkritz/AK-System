@@ -2,7 +2,16 @@ export const colors = {
   bg: '#0e1626',
   surface: '#16233b',
   surfaceCard: '#1a2740',
+  /** Input background / hovered surface (web `--surface-hover`). */
+  surfaceHover: '#1d2b46',
+  /** Active nav item, secondary button (web `--surface-raised`). */
+  surfaceRaised: '#223052',
+  /** Neutral pill background. */
+  pill: '#29395d',
   border: '#2f4368',
+  borderStrong: '#3a507d',
+  /** Divider above the tab bar / between nav groups. */
+  navDivider: '#22314f',
   // `gold` kept as the accent key for backward compat; value is now turquoise.
   gold: '#2dd4bf',
   goldDim: '#14b8a6',
@@ -13,9 +22,32 @@ export const colors = {
   warning: '#fbbf24',
   text: '#eef3fb',
   textMuted: '#97a4c2',
+  /** Web `--text-muted`: labels, section titles, inactive tabs. */
+  textFaint: '#647399',
+  /** Web nav / ghost button / chip text. */
+  textNav: '#7a89ab',
+  danger: '#7f1d1d',
+  dangerBorder: '#991b1b',
+  dangerText: '#fecaca',
+  badge: '#dc2626',
   userBubble: '#14324a',
   assistantBubble: '#1a2740',
   error: '#fb7185',
+}
+
+/** Same typeface as the web (`--font-heebo`). Registered natively by the expo-font plugin. */
+export const fonts = {
+  family: 'Heebo',
+}
+
+/** Corner radii, matching the web's `.card` / `.btn` / `.input` / `.pill` / `.modal`. */
+export const radius = {
+  card: 12,
+  button: 8,
+  input: 8,
+  pill: 20,
+  toggle: 6,
+  sheet: 16,
 }
 
 export const layout = {

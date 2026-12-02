@@ -1,13 +1,29 @@
-import { Tabs, useRouter, type Href } from 'expo-router'
-import { Pressable, Text, StyleSheet, View, type ColorValue } from 'react-native'
+import { Tabs, usePathname, useRouter, type Href } from 'expo-router'
+import { useEffect, useState } from 'react'
+import { Keyboard, Pressable, StyleSheet, View, type ColorValue } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import {
+  Bell,
+  BookMarked,
+  CalendarCheck,
+  ChevronRight,
+  LayoutDashboard,
+  ListChecks,
+  MoreHorizontal,
+  Plus,
+  Sparkles,
+  type LucideIcon,
+} from 'lucide-react-native'
+import { Text } from '../../components/Text'
 import { Avatar } from '../../components/Avatar'
 import { KeyboardSafe } from '../../components/KeyboardSafe'
 import { useAuth } from '../../lib/auth'
 import { useUnread } from '../../lib/unread'
-import { colors } from '../../lib/theme'
+import { colors, fonts } from '../../lib/theme'
 
-function TabIcon({ icon, color }: { icon: string; color: ColorValue }) {
-  return <Text style={{ fontSize: 20, color }}>{icon}</Text>
+/** Same lucide icons as the web's bottom bar (DashboardLayout MOBILE_TABS). */
+function TabIcon({ icon: Icon, color }: { icon: LucideIcon; color: ColorValue }) {
+  return <Icon size={20} strokeWidth={2} color={color as string} />
 }
 
 function BackButton() {
@@ -20,7 +36,7 @@ function BackButton() {
       accessibilityRole="button"
       accessibilityLabel="חזרה"
     >
-      <Text style={styles.backChevron}>‹</Text>
+      <ChevronRight size={26} strokeWidth={2} color={colors.accent} />
     </Pressable>
   )
 }
@@ -43,7 +59,7 @@ const HIDDEN_SCREENS: { name: string; title: string }[] = [
   { name: 'settings/notifications', title: 'העדפות התראות' },
   { name: 'settings/dashboard', title: 'דשבורד' },
   { name: 'settings/developer', title: 'מפתחים' },
-  { name: 'settings/workspaces', title: 'סביבות עבודה' },
+  { name: 'settings/workspaces', title: 'עולמות' },
   { name: 'settings/meeting-types', title: 'סוגי פגישות' },
   { name: 'settings/voice-print', title: 'זיהוי קולי אוטומטי' },
 ]
@@ -62,7 +78,7 @@ function HeaderButtons() {
         accessibilityRole="button"
         accessibilityLabel="רשימת קריאה"
       >
-        <Text style={styles.headerIcon}>📚</Text>
+        <BookMarked size={20} strokeWidth={2} color={colors.textMuted} />
       </Pressable>
       <Pressable
         onPress={() => router.push('/notifications')}
@@ -71,7 +87,7 @@ function HeaderButtons() {
         accessibilityRole="button"
         accessibilityLabel={badge ? `התראות, ${badge} לא נקראו` : 'התראות'}
       >
-        <Text style={styles.headerIcon}>🔔</Text>
+        <Bell size={20} strokeWidth={2} color={colors.textMuted} />
         {badge ? (
           <View style={styles.badge}>
             <Text style={styles.badgeText}>{badge}</Text>
@@ -79,6 +95,46 @@ function HeaderButtons() {
         ) : null}
       </Pressable>
     </View>
+  )
+}
+
+/** Screens where a floating "add task" would sit on top of a composer or a form. */
+const FAB_HIDDEN = ['/tasks', '/meetings', '/people', '/chat', '/agents', '/record', '/import-recording', '/settings']
+
+/**
+ * Global quick-add, like the web's "הוסף משימה" FAB: one tap from anywhere to a new task.
+ * Hidden while typing and on screens that own the bottom edge.
+ */
+function QuickAddFab() {
+  const router = useRouter()
+  const pathname = usePathname()
+  const insets = useSafeAreaInsets()
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true))
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false))
+    return () => {
+      show.remove()
+      hide.remove()
+    }
+  }, [])
+
+  if (keyboardOpen || FAB_HIDDEN.some((prefix) => pathname.startsWith(prefix))) return null
+
+  return (
+    <Pressable
+      onPress={() => router.push('/task/new' as Href)}
+      style={({ pressed }) => [
+        styles.fab,
+        { bottom: insets.bottom + 49 + 16 },
+        pressed && styles.fabPressed,
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel="הוסף משימה"
+    >
+      <Plus size={24} strokeWidth={2.5} color={colors.bg} />
+    </Pressable>
   )
 }
 
@@ -92,18 +148,19 @@ export default function TabsLayout() {
       backBehavior="fullHistory"
       screenOptions={{
         tabBarActiveTintColor: colors.accent,
-        tabBarInactiveTintColor: colors.textMuted,
+        tabBarInactiveTintColor: colors.textFaint,
         tabBarStyle: {
           backgroundColor: colors.surface,
-          borderTopColor: colors.border,
+          borderTopColor: colors.navDivider,
         },
         // The bar stays in the layout. KeyboardSafe around this navigator
         // lifts the bar and the screen together, so the field stays visible.
         tabBarHideOnKeyboard: false,
-        tabBarLabelStyle: { fontSize: 11 },
+        tabBarLabelStyle: { fontSize: 10, fontWeight: '500', fontFamily: fonts.family },
         headerStyle: { backgroundColor: colors.bg },
         headerTintColor: colors.text,
-        headerTitleStyle: { fontWeight: '600' },
+        headerTitleStyle: { fontWeight: '700', fontFamily: fonts.family },
+        headerShadowVisible: false,
         headerRight: () => <HeaderButtons />,
         headerLeft: () => (
           <View style={styles.headerLeft}>
@@ -120,7 +177,7 @@ export default function TabsLayout() {
         options={{
           title: 'דשבורד',
           tabBarLabel: 'דשבורד',
-          tabBarIcon: ({ color }) => <TabIcon icon="🏠" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon icon={LayoutDashboard} color={color} />,
         }}
       />
       <Tabs.Screen
@@ -128,7 +185,7 @@ export default function TabsLayout() {
         options={{
           title: 'פגישות',
           tabBarLabel: 'פגישות',
-          tabBarIcon: ({ color }) => <TabIcon icon="📅" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon icon={CalendarCheck} color={color} />,
         }}
       />
       <Tabs.Screen
@@ -136,7 +193,7 @@ export default function TabsLayout() {
         options={{
           title: 'משימות',
           tabBarLabel: 'משימות',
-          tabBarIcon: ({ color }) => <TabIcon icon="✅" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon icon={ListChecks} color={color} />,
         }}
       />
       <Tabs.Screen
@@ -144,7 +201,7 @@ export default function TabsLayout() {
         options={{
           title: 'עוזר',
           tabBarLabel: 'עוזר',
-          tabBarIcon: ({ color }) => <TabIcon icon="✨" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon icon={Sparkles} color={color} />,
         }}
       />
       <Tabs.Screen
@@ -152,7 +209,7 @@ export default function TabsLayout() {
         options={{
           title: 'עוד',
           tabBarLabel: 'עוד',
-          tabBarIcon: ({ color }) => <TabIcon icon="☰" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon icon={MoreHorizontal} color={color} />,
         }}
       />
       {HIDDEN_SCREENS.map((screen) => (
@@ -167,12 +224,31 @@ export default function TabsLayout() {
         />
       ))}
     </Tabs>
+    <QuickAddFab />
     </KeyboardSafe>
   )
 }
 
 const styles = StyleSheet.create({
   tabs: { flex: 1, backgroundColor: colors.bg },
+  fab: {
+    position: 'absolute',
+    left: 16,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.accent,
+    borderWidth: 1,
+    borderColor: 'rgba(45,212,191,0.35)',
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  fabPressed: { transform: [{ scale: 0.95 }], backgroundColor: colors.goldDim },
   headerGroup: { flexDirection: 'row-reverse', alignItems: 'center' },
   headerLeft: { paddingHorizontal: 8 },
   backChevron: { color: colors.accent, fontSize: 32, lineHeight: 34, fontWeight: '400' },
@@ -187,7 +263,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 2,
     left: 4,
-    backgroundColor: colors.coral,
+    backgroundColor: colors.badge,
     borderRadius: 9,
     minWidth: 18,
     height: 18,

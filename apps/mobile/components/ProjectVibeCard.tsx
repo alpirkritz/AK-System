@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Pressable, StyleSheet, View } from 'react-native'
+import { Text } from './Text'
 import { colors } from '../lib/theme'
 import type { MobileProjectStanding, MobileProjectWarmth } from '../lib/data'
 import {
@@ -266,7 +267,7 @@ function PanelButton({
 const styles = StyleSheet.create({
   card: {
     backgroundColor: colors.surfaceCard,
-    borderRadius: 14,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border,
     padding: 14,
@@ -371,7 +372,7 @@ const styles = StyleSheet.create({
   panelBtn: {
     flex: 1,
     minHeight: 44,
-    borderRadius: 10,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.border,
     paddingHorizontal: 8,

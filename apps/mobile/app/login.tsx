@@ -11,10 +11,10 @@ import {
   Image,
   Pressable,
   StyleSheet,
-  Text,
   useWindowDimensions,
   View,
 } from 'react-native'
+import { Text } from '../components/Text'
 import { API_URL, signInLocalDev, signInWithGoogleIdToken } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { syncPushToken } from '../lib/notifications'
@@ -203,7 +203,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.gold,
     paddingVertical: 14,
     paddingHorizontal: 28,
-    borderRadius: 12,
+    borderRadius: 8,
     minWidth: 220,
     alignItems: 'center',
   },
@@ -214,7 +214,7 @@ const styles = StyleSheet.create({
     borderColor: colors.gold,
     paddingVertical: 14,
     paddingHorizontal: 28,
-    borderRadius: 12,
+    borderRadius: 8,
     minWidth: 220,
     alignItems: 'center',
   },

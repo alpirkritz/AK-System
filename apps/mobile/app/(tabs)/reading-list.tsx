@@ -9,10 +9,9 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from 'react-native'
+import { Text, TextInput } from '../../components/Text'
 import { FilterChips } from '../../components/FilterChips'
 import { useBringFocusedFieldIntoView } from '../../components/KeyboardSafe'
 import { useAuth } from '../../lib/auth'
@@ -353,7 +352,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 12,
+    borderRadius: 8,
     paddingHorizontal: 14,
     paddingVertical: 12,
     color: colors.text,
@@ -375,7 +374,7 @@ const styles = StyleSheet.create({
   primaryBtn: {
     flex: 1,
     backgroundColor: colors.accent,
-    borderRadius: 14,
+    borderRadius: 8,
     minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
@@ -393,7 +392,7 @@ const styles = StyleSheet.create({
     margin: 16,
     marginBottom: 0,
     minHeight: 48,
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.accent,
     alignItems: 'center',

@@ -7,10 +7,11 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native'
+import { Text } from '../../components/Text'
 import { Card } from '../../components/Card'
+import { InsightsCard } from '../../components/InsightsCard'
 import { WaitingRow } from '../../components/WaitingList'
 import { EmptyState } from '../../components/EmptyState'
 import { KpiCard } from '../../components/KpiCard'
@@ -155,7 +156,10 @@ export default function DashboardScreen() {
     setTogglingId(task.id)
     try {
       const updated = await toggleTaskDone(token, task.id)
-      setTasks((prev) => prev.map((t) => (t.id === task.id ? updated : t)))
+      // `null` means the task was deleted elsewhere since the last load.
+      setTasks((prev) =>
+        updated ? prev.map((t) => (t.id === task.id ? updated : t)) : prev.filter((t) => t.id !== task.id),
+      )
     } catch (err) {
       setError(err instanceof Error ? err.message : 'עדכון נכשל')
     } finally {
@@ -164,7 +168,8 @@ export default function DashboardScreen() {
   }
 
   const handleHugoFocus = () => {
-    router.push('/(tabs)/chat?prompt=focus&agent=01_Hugo_orchestrator' as Href)
+    // The general chat (Hugo), like the web, whatever agent was open last.
+    router.push('/(tabs)/chat?prompt=focus&agent=__general__' as Href)
   }
 
   const digestButtonLabel =
@@ -218,7 +223,10 @@ export default function DashboardScreen() {
       }
     >
       <Text style={styles.greeting}>{greeting(new Date().getHours())} 👋</Text>
-      {user?.name ? <Text style={styles.subGreeting}>{user.name}</Text> : null}
+      <Text style={styles.subGreeting}>
+        {new Date().toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'long' })}
+        {user?.name ? ` · ${user.name}` : ''}
+      </Text>
 
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
@@ -281,25 +289,28 @@ export default function DashboardScreen() {
         />
       </View>
 
-      <View style={styles.section}>
-        <SectionHeader title={meetingSectionTitle(prefs.meetingWindow)} style={styles.sectionHeader} />
-        {windowMeetings.length === 0 ? (
-          <EmptyState text={emptyMeetingsCopy(prefs.meetingWindow)} compact />
-        ) : (
-          windowMeetings.slice(0, 6).map((m) => (
-            <Card
-              key={m.id}
-              style={styles.item}
-              onPress={() => router.push(`/meeting/${m.id}` as Href)}
-              accessibilityLabel={`פגישה: ${m.title}`}
-            >
-              <Text style={styles.itemTitle}>{m.title}</Text>
-              <Text style={styles.itemMeta}>
-                {new Date(m.date + 'T00:00:00').toLocaleDateString('he-IL')} · {m.time}
-              </Text>
-            </Card>
-          ))
-        )}
+      <View style={styles.createRow}>
+        <Pressable
+          onPress={() => router.push('/task/new' as Href)}
+          style={styles.createBtn}
+          accessibilityRole="button"
+        >
+          <Text style={styles.createBtnText}>+ משימה חדשה</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => router.push({ pathname: '/meetings', params: { new: '1' } } as Href)}
+          style={styles.createBtn}
+          accessibilityRole="button"
+        >
+          <Text style={styles.createBtnText}>+ פגישה חדשה</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => router.push('/calendar' as Href)}
+          style={styles.createBtn}
+          accessibilityRole="button"
+        >
+          <Text style={styles.createBtnText}>יומן</Text>
+        </Pressable>
       </View>
 
       {waiting && dueNow(waiting).length > 0 ? (
@@ -335,8 +346,39 @@ export default function DashboardScreen() {
         </View>
       ) : null}
 
+      <InsightsCard token={token} />
+
       <View style={styles.section}>
-        <SectionHeader title={taskSectionTitle(prefs.taskWindow)} style={styles.sectionHeader} />
+        <SectionHeader
+          title={meetingSectionTitle(prefs.meetingWindow)}
+          style={styles.sectionHeader}
+          action={{ label: 'כל הפגישות', onPress: () => router.push('/meetings' as Href) }}
+        />
+        {windowMeetings.length === 0 ? (
+          <EmptyState text={emptyMeetingsCopy(prefs.meetingWindow)} compact />
+        ) : (
+          windowMeetings.slice(0, 6).map((m) => (
+            <Card
+              key={m.id}
+              style={styles.item}
+              onPress={() => router.push(`/meeting/${m.id}` as Href)}
+              accessibilityLabel={`פגישה: ${m.title}`}
+            >
+              <Text style={styles.itemTitle}>{m.title}</Text>
+              <Text style={styles.itemMeta}>
+                {new Date(m.date + 'T00:00:00').toLocaleDateString('he-IL')} · {m.time}
+              </Text>
+            </Card>
+          ))
+        )}
+      </View>
+
+      <View style={styles.section}>
+        <SectionHeader
+          title={taskSectionTitle(prefs.taskWindow)}
+          style={styles.sectionHeader}
+          action={{ label: 'כל המשימות', onPress: () => router.push('/tasks' as Href) }}
+        />
         {windowTasks.length === 0 ? (
           <EmptyState text="הכול נקי ✓" compact />
         ) : (
@@ -418,7 +460,7 @@ const styles = StyleSheet.create({
   error: { color: colors.error, textAlign: 'center', padding: 8, marginTop: 8, writingDirection: 'rtl' },
   attention: { marginTop: 16 },
   attentionLabel: { color: colors.textMuted, fontSize: 12, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 4 },
-  quickActions: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 12, marginBottom: 4 },
+  quickActions: { flexDirection: 'row-reverse', gap: 8, flexWrap: 'wrap', marginTop: 12, marginBottom: 4 },
   quickBtn: {
     borderWidth: 1,
     borderColor: colors.accent + '55',
@@ -428,6 +470,19 @@ const styles = StyleSheet.create({
     minHeight: 44,
     justifyContent: 'center',
   },
+  createRow: { flexDirection: 'row-reverse', gap: 8, marginTop: 12 },
+  createBtn: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceRaised,
+    paddingHorizontal: 6,
+  },
+  createBtnText: { color: colors.text, fontSize: 13, fontWeight: '500', writingDirection: 'rtl' },
   quickBtnDisabled: { opacity: 0.5 },
   quickBtnText: { color: colors.accent, fontSize: 13, textAlign: 'right', writingDirection: 'rtl' },
 })

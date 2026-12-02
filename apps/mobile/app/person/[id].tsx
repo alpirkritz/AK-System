@@ -1,32 +1,34 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
   Linking,
+  Pressable,
   StyleSheet,
   Switch,
-  Text,
-  TextInput,
   View,
 } from 'react-native'
-import { Pressable } from 'react-native'
-import { useLocalSearchParams, useRouter, type Href } from 'expo-router'
+import { Text } from '../../components/Text'
+import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router'
+import { EntityPicker } from '../../components/EntityPicker'
 import { FormSheetScaffold } from '../../components/FormSheetScaffold'
+import { OptionPickerSheet } from '../../components/OptionPickerSheet'
 import { PersonAliasesEditor } from '../../components/PersonAliasesEditor'
+import { PersonFormFields } from '../../components/PersonFormFields'
+import { PersonMergePanel } from '../../components/PersonMergePanel'
+import { PersonQuickAdd } from '../../components/PersonQuickAdd'
+import { MeetingNotesList, RelatedMeetingRows } from '../../components/RelatedLists'
 import { WaitingListView, withoutItem } from '../../components/WaitingList'
 import { useAuth } from '../../lib/auth'
 import {
   deletePerson,
   dismissPersonTrait,
-  fetchPerson,
   fetchPersonContext,
-  fetchPersonRelated,
   fetchPersonTraitDetail,
   fetchWaiting,
   restorePersonTrait,
   setCaptureWhatsapp,
   toggleTaskDone,
-  updatePerson,
   updateTask,
   writePersonTraits,
   type MobilePersonContext,
@@ -36,8 +38,33 @@ import {
   type MobileWaitingBuckets,
   type MobileWarmthPoint,
 } from '../../lib/data'
+import {
+  addProjectPerson,
+  createPersonFull,
+  fetchOwedByMe,
+  fetchPeopleFilterOptions,
+  fetchPersonFull,
+  fetchPersonRelatedFull,
+  fetchProjectsFull,
+  removeProjectPerson,
+  updatePersonFull,
+  type MobilePeopleFilterOptions,
+  type MobilePersonRelated,
+  type MobileProjectFull,
+} from '../../lib/data-people'
+import {
+  EMPTY_PERSON_FORM,
+  buildPersonPayload,
+  linkedinUrl,
+  mailtoUrl,
+  personToForm,
+  shortDateLabel,
+  telUrl,
+  type PersonForm,
+} from '../../lib/people-helpers'
+import { todayKey } from '../../lib/task-due'
 import { flattenWaiting } from '../../lib/waiting'
-import { colors } from '../../lib/theme'
+import { colors, radius } from '../../lib/theme'
 import { formatSentiment, WARMTH_TREND_LABEL } from '../../lib/warmth-format'
 
 function shortDate(iso: string): string {
@@ -297,28 +324,53 @@ function durationLabel(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
+type PersonTab = 'meeting' | 'details' | 'history'
+
+const TABS: { key: PersonTab; label: string }[] = [
+  { key: 'meeting', label: 'במפגש' },
+  { key: 'details', label: 'פרטים' },
+  { key: 'history', label: 'היסטוריה' },
+]
+
+const EMPTY_OPTIONS: MobilePeopleFilterOptions = { tags: [], companies: [], goals: [], roles: [], expertIn: [] }
+
+function openExternal(url: string | null) {
+  if (!url) return
+  void Linking.openURL(url).catch(() => Alert.alert('שגיאה', 'לא ניתן לפתוח'))
+}
+
 export default function PersonDetailScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>()
+  const { id, merge: mergeParam } = useLocalSearchParams<{ id: string; merge?: string }>()
+  const isNew = !id || id === 'new'
   const { token } = useAuth()
   const router = useRouter()
 
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(!isNew)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notFound, setNotFound] = useState(false)
+  const [formLoaded, setFormLoaded] = useState(false)
+  const [statusTask, setStatusTask] = useState<MobileTask | null>(null)
 
-  const [name, setName] = useState('')
-  const [role, setRole] = useState('')
-  const [company, setCompany] = useState('')
-  const [meetingCount, setMeetingCount] = useState(0)
-  const [taskCount, setTaskCount] = useState(0)
-  const [personTasks, setPersonTasks] = useState<MobileTask[]>([])
+  const [tab, setTab] = useState<PersonTab>(isNew || mergeParam ? 'details' : 'meeting')
+  const [form, setForm] = useState<PersonForm>(EMPTY_PERSON_FORM)
+  const [options, setOptions] = useState<MobilePeopleFilterOptions>(EMPTY_OPTIONS)
+  const [related, setRelated] = useState<MobilePersonRelated | null>(null)
   const [togglingTaskId, setTogglingTaskId] = useState<string | null>(null)
   const [context, setContext] = useState<MobilePersonContext | null>(null)
   const [waiting, setWaiting] = useState<MobileWaitingBuckets | null>(null)
+  const [owed, setOwed] = useState<MobileWaitingBuckets | null>(null)
   const [captureSaving, setCaptureSaving] = useState(false)
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false)
+  const [allProjects, setAllProjects] = useState<MobileProjectFull[] | null>(null)
+  const [projectBusy, setProjectBusy] = useState(false)
+  const [mergeOpen, setMergeOpen] = useState(!!mergeParam)
+  const hasLoadedOnce = useRef(false)
+
+  const patchForm = useCallback((patch: Partial<PersonForm>) => setForm((f) => ({ ...f, ...patch })), [])
 
   const toggleCapture = async (enabled: boolean) => {
-    if (!token || !id || !context) return
+    if (!token || isNew || !context) return
     setCaptureSaving(true)
     try {
       const on = await setCaptureWhatsapp(token, id, enabled)
@@ -330,60 +382,81 @@ export default function PersonDetailScreen() {
     }
   }
 
-  const load = useCallback(async () => {
-    if (!token || !id) return
-    setLoading(true)
-    setError(null)
-    try {
-      const [person, related, ctx, owed] = await Promise.all([
-        fetchPerson(token, id),
-        fetchPersonRelated(token, id).catch(() => null),
-        fetchPersonContext(token, id).catch(() => null),
-        fetchWaiting(token, id).catch(() => null),
-      ])
-      setContext(ctx)
-      setWaiting(owed)
-      if (!person) {
-        setError('איש הקשר לא נמצא')
-        return
-      }
-      setName(person.name)
-      setRole(person.role ?? '')
-      setCompany(person.company ?? '')
-      if (related && typeof related === 'object') {
-        const r = related as { meetings?: unknown[]; tasks?: unknown[] }
-        setMeetingCount(r.meetings?.length ?? 0)
-        const tasks = (r.tasks ?? []) as MobileTask[]
-        setPersonTasks(tasks)
-        setTaskCount(tasks.length)
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'טעינה נכשלה')
-    } finally {
-      setLoading(false)
-    }
-  }, [token, id])
+  /** Everything around the form: lists, context, counts. Safe to re-run; never touches the form. */
+  const loadRelated = useCallback(async () => {
+    if (!token || isNew) return
+    const [rel, ctx, theyOwe, iOwe] = await Promise.all([
+      fetchPersonRelatedFull(token, id).catch(() => null),
+      fetchPersonContext(token, id).catch(() => null),
+      fetchWaiting(token, id).catch(() => null),
+      fetchOwedByMe(token, id).catch(() => null),
+    ])
+    if (rel) setRelated(rel)
+    if (ctx) setContext(ctx)
+    if (theyOwe) setWaiting(theyOwe)
+    if (iOwe) setOwed(iOwe)
+  }, [token, id, isNew])
 
   useEffect(() => {
-    void load()
-  }, [load])
+    if (!token) return
+    let cancelled = false
+    void (async () => {
+      setLoading(!isNew)
+      setError(null)
+      try {
+        const [person, filterOptions] = await Promise.all([
+          isNew ? Promise.resolve(null) : fetchPersonFull(token, id),
+          fetchPeopleFilterOptions(token).catch(() => null),
+        ])
+        if (cancelled) return
+        if (filterOptions) setOptions(filterOptions)
+        if (isNew) return
+        if (!person) {
+          setNotFound(true)
+          setError('איש הקשר לא נמצא')
+          return
+        }
+        setForm(personToForm(person))
+        setFormLoaded(true)
+        await loadRelated()
+        hasLoadedOnce.current = true
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'טעינה נכשלה')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [token, id, isNew, loadRelated])
+
+  // Coming back from a task, a meeting or a project opened from here: refresh the lists, keep the form.
+  useFocusEffect(
+    useCallback(() => {
+      if (!hasLoadedOnce.current) return
+      void loadRelated()
+    }, [loadRelated]),
+  )
 
   const onSave = async () => {
-    if (!token || !id) return
-    const trimmed = name.trim()
-    if (!trimmed) {
+    // The server writes every column on update: never save a form the load did not fill.
+    if (!token || saving || notFound || (!isNew && !formLoaded)) return
+    const payload = buildPersonPayload(form)
+    if (!payload.name) {
       setError('צריך שם')
+      return
+    }
+    if (form.contactFrequencyDays.trim() && payload.contactFrequencyDays === undefined) {
+      setError('תדירות (ימים) צריכה להיות מספר חיובי')
+      setTab('details')
       return
     }
     setSaving(true)
     setError(null)
     try {
-      await updatePerson(token, {
-        id,
-        name: trimmed,
-        role: role.trim() || null,
-        company: company.trim() || null,
-      })
+      if (isNew) await createPersonFull(token, payload)
+      else await updatePersonFull(token, id, payload)
       router.back()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שמירה נכשלה')
@@ -391,6 +464,9 @@ export default function PersonDetailScreen() {
       setSaving(false)
     }
   }
+
+  const setPersonTasks = (update: (tasks: MobileTask[]) => MobileTask[]) =>
+    setRelated((r) => (r ? { ...r, tasks: update(r.tasks) } : r))
 
   const onTogglePersonTask = async (task: MobileTask) => {
     if (!token || togglingTaskId) return
@@ -407,37 +483,58 @@ export default function PersonDetailScreen() {
     }
   }
 
-  const onUpdateTaskStatus = (task: MobileTask) => {
+  // Android's Alert shows at most three buttons, so the six statuses need a sheet.
+  const onUpdateTaskStatus = (task: MobileTask) => setStatusTask(task)
+
+  const applyTaskStatus = (task: MobileTask, status: string) => {
     if (!token) return
-    Alert.alert(
-      'שינוי סטטוס',
-      task.title,
-      [
-        ...STATUSES.map((s) => ({
-          text: STATUS_LABELS[s] ?? s,
-          onPress: () => {
-            void updateTask(token, task.id, { status: s })
-              .then((updated) => {
-                setPersonTasks((prev) =>
-                  prev.map((t) =>
-                    t.id === task.id ? { ...t, status: updated.status, done: updated.done } : t,
-                  ),
-                )
-              })
-              .catch(() => Alert.alert('שגיאה', 'עדכון נכשל'))
-          },
-        })),
-        { text: 'ביטול', style: 'cancel' },
-      ],
-    )
+    void updateTask(token, task.id, { status })
+      .then((updated) => {
+        setPersonTasks((prev) =>
+          prev.map((t) =>
+            t.id === task.id ? { ...t, status: updated.status, done: updated.done } : t,
+          ),
+        )
+      })
+      .catch(() => Alert.alert('שגיאה', 'עדכון נכשל'))
   }
 
-  const waitingItems = waiting ? flattenWaiting(waiting) : []
-  // Tasks already shown under "חייב/ת לי" are not repeated below.
-  const shownAsOwed = new Set(waitingItems.filter((i) => i.kind === 'task').map((i) => i.id))
-  const openPersonTasks = sortPersonTasks(personTasks.filter((t) => !t.done && !shownAsOwed.has(t.id)))
-  const displayPersonTasks = openPersonTasks.slice(0, 10)
-  const morePersonTasks = openPersonTasks.length - displayPersonTasks.length
+  const openProjectPicker = () => {
+    const next = !projectPickerOpen
+    setProjectPickerOpen(next)
+    if (next && !allProjects && token) {
+      void fetchProjectsFull(token)
+        .then(setAllProjects)
+        .catch(() => setAllProjects([]))
+    }
+  }
+
+  const onAddToProject = async (projectId: string) => {
+    if (!token || isNew || projectBusy) return
+    setProjectBusy(true)
+    try {
+      await addProjectPerson(token, projectId, id)
+      setProjectPickerOpen(false)
+      await loadRelated()
+    } catch {
+      Alert.alert('שגיאה', 'השיוך לפרויקט נכשל')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
+
+  const onRemoveFromProject = async (projectId: string) => {
+    if (!token || isNew || projectBusy) return
+    setProjectBusy(true)
+    try {
+      await removeProjectPerson(token, projectId, id)
+      await loadRelated()
+    } catch {
+      Alert.alert('שגיאה', 'הסרת השיוך נכשלה')
+    } finally {
+      setProjectBusy(false)
+    }
+  }
 
   const onDelete = () => {
     Alert.alert('מחיקת איש קשר', 'למחוק את איש הקשר?', [
@@ -447,7 +544,7 @@ export default function PersonDetailScreen() {
         style: 'destructive',
         onPress: () => {
           void (async () => {
-            if (!token || !id) return
+            if (!token || isNew) return
             try {
               await deletePerson(token, id)
               router.back()
@@ -460,6 +557,30 @@ export default function PersonDetailScreen() {
     ])
   }
 
+  const name = form.name
+  const personTasks = related?.tasks ?? []
+  const meetings = related?.meetings ?? []
+  const meetingNotes = related?.meetingNotes ?? []
+  const linkedProjects = related?.projects ?? []
+  const meetingCount = meetings.length
+  const taskCount = personTasks.length
+
+  const theyOweItems = waiting ? flattenWaiting(waiting) : []
+  const iOweItems = owed ? flattenWaiting(owed) : []
+  // Tasks already shown under "אני חייב/ת" or "חייב/ת לי" are not repeated as shared.
+  const shownAsOwed = new Set([...theyOweItems, ...iOweItems].filter((i) => i.kind === 'task').map((i) => i.id))
+  const openPersonTasks = sortPersonTasks(personTasks.filter((t) => !t.done && !shownAsOwed.has(t.id)))
+  const displayPersonTasks = openPersonTasks.slice(0, 10)
+  const morePersonTasks = openPersonTasks.length - displayPersonTasks.length
+  const nothingOpen = theyOweItems.length === 0 && iOweItems.length === 0 && openPersonTasks.length === 0
+
+  const today = todayKey()
+  const lastMeeting = meetings.find((m) => m.date <= today) ?? null
+
+  const tel = telUrl(form.phone)
+  const mail = mailtoUrl(form.email)
+  const linkedin = linkedinUrl(form.linkedin)
+
   if (loading) {
     return (
       <View style={styles.center}>
@@ -468,99 +589,146 @@ export default function PersonDetailScreen() {
     )
   }
 
-  return (
-    <FormSheetScaffold
-      title="פרטי איש קשר"
-      onSave={() => void onSave()}
-      saving={saving}
-      saveDisabled={!name.trim()}
-    >
-      {error ? <Text style={styles.error}>{error}</Text> : null}
+  if (isNew) {
+    return (
+      <FormSheetScaffold
+        title="איש קשר חדש"
+        onSave={() => void onSave()}
+        saving={saving}
+        saveDisabled={!form.name.trim()}
+      >
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+        <PersonFormFields form={form} onChange={patchForm} options={options} />
+      </FormSheetScaffold>
+    )
+  }
 
-      {(meetingCount > 0 || taskCount > 0) && (
-        <View style={styles.stats}>
-          {meetingCount > 0 ? (
-            <Text style={styles.statText}>{meetingCount} פגישות</Text>
-          ) : null}
-          {taskCount > 0 ? (
-            <Text style={styles.statText}>{taskCount} משימות</Text>
-          ) : null}
+  if (notFound || (!isNew && !formLoaded && !loading)) {
+    return (
+      <FormSheetScaffold title="פרטי איש קשר">
+        <Text style={styles.error}>{error ?? 'איש הקשר לא נמצא'}</Text>
+      </FormSheetScaffold>
+    )
+  }
+
+  const meetingTab = (
+    <>
+      <View style={styles.summaryRow}>
+        <View style={[styles.summaryCard, (owed?.overdue.length ?? 0) > 0 && styles.summaryCardLate]}>
+          <Text style={styles.summaryLabel}>אני חייב/ת</Text>
+          <Text style={[styles.summaryCount, { color: colors.warning }]}>{iOweItems.length}</Text>
+          {(owed?.overdue.length ?? 0) > 0 ? <Text style={styles.summaryLate}>● באיחור</Text> : null}
         </View>
-      )}
-
-      <View style={styles.contextCard}>
-        <Text style={styles.contextTitle}>משימות</Text>
-        {waiting && waitingItems.length > 0 ? (
-          <View style={styles.owedBlock}>
-            <Text style={styles.contextMuted}>חייב/ת לי</Text>
-            <WaitingListView
-              buckets={waiting}
-              view="time"
-              showPerson={false}
-              onDone={(item) => setWaiting((w) => (w ? withoutItem(w, item) : w))}
-            />
-          </View>
-        ) : null}
-        {displayPersonTasks.length === 0 && waitingItems.length > 0 ? null : displayPersonTasks.length === 0 ? (
-          <Text style={styles.contextMuted}>אין משימות פתוחות עם {name}</Text>
-        ) : (
-          <>
-            {displayPersonTasks.map((task) => (
-              <View key={task.id} style={styles.personTaskRow}>
-                <Pressable
-                  onPress={() => void onTogglePersonTask(task)}
-                  disabled={togglingTaskId === task.id}
-                  style={styles.personTaskCheck}
-                  accessibilityRole="button"
-                  accessibilityLabel="סמן כהושלם"
-                >
-                  <Text style={styles.personCheckIcon}>
-                    {togglingTaskId === task.id ? '…' : '○'}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => onUpdateTaskStatus(task)}
-                  style={[
-                    styles.statusChip,
-                    { backgroundColor: (STATUS_COLORS[task.status ?? 'not_started'] ?? '#94a3b8') + '33' },
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel={`סטטוס: ${STATUS_LABELS[task.status ?? 'not_started'] ?? ''}`}
-                >
-                  <Text
-                    style={[
-                      styles.statusChipText,
-                      { color: STATUS_COLORS[task.status ?? 'not_started'] ?? '#94a3b8' },
-                    ]}
-                  >
-                    {STATUS_LABELS[task.status ?? 'not_started'] ?? task.status}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => router.push(`/task/${task.id}` as Href)}
-                  style={styles.personTaskBody}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.contextLine} numberOfLines={2}>{task.title}</Text>
-                  {task.dueDate ? (
-                    <Text style={styles.contextMuted}>{shortDay(task.dueDate)}</Text>
-                  ) : null}
-                </Pressable>
-              </View>
-            ))}
-            {morePersonTasks > 0 ? (
-              <Pressable
-                onPress={() => router.push('/tasks' as Href)}
-                accessibilityRole="link"
-              >
-                <Text style={styles.commitmentsLink}>הצג הכול ({openPersonTasks.length})</Text>
-              </Pressable>
-            ) : null}
-          </>
-        )}
+        <View style={[styles.summaryCard, (waiting?.overdue.length ?? 0) > 0 && styles.summaryCardLate]}>
+          <Text style={styles.summaryLabel}>חייב/ת לי</Text>
+          <Text style={[styles.summaryCount, { color: colors.accent }]}>{theyOweItems.length}</Text>
+          {(waiting?.overdue.length ?? 0) > 0 ? <Text style={styles.summaryLate}>● באיחור</Text> : null}
+        </View>
       </View>
 
-      {context && token && id ? (
+      {nothingOpen ? (
+        <Text style={styles.emptyNote}>אין מה לסגור איתו/ה כרגע. אפשר להוסיף משימה או התחייבות.</Text>
+      ) : null}
+
+      {owed && iOweItems.length > 0 ? (
+        <View style={styles.contextCard}>
+          <Text style={styles.contextTitle}>אני חייב/ת · {iOweItems.length}</Text>
+          <WaitingListView
+            buckets={owed}
+            view="time"
+            showPerson={false}
+            onDone={(item) => setOwed((w) => (w ? withoutItem(w, item) : w))}
+          />
+        </View>
+      ) : null}
+
+      {waiting && theyOweItems.length > 0 ? (
+        <View style={styles.contextCard}>
+          <Text style={styles.contextTitle}>חייב/ת לי · {theyOweItems.length}</Text>
+          <WaitingListView
+            buckets={waiting}
+            view="time"
+            showPerson={false}
+            onDone={(item) => setWaiting((w) => (w ? withoutItem(w, item) : w))}
+          />
+        </View>
+      ) : null}
+
+      {displayPersonTasks.length > 0 ? (
+        <View style={styles.contextCard}>
+          <Text style={styles.contextTitle}>משימות משותפות · {openPersonTasks.length}</Text>
+          {displayPersonTasks.map((task) => (
+            <View key={task.id} style={styles.personTaskRow}>
+              <Pressable
+                onPress={() => void onTogglePersonTask(task)}
+                disabled={togglingTaskId === task.id}
+                style={styles.personTaskCheck}
+                accessibilityRole="button"
+                accessibilityLabel="סמן כהושלם"
+              >
+                <Text style={styles.personCheckIcon}>
+                  {togglingTaskId === task.id ? '…' : '○'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => onUpdateTaskStatus(task)}
+                style={[
+                  styles.statusChip,
+                  { backgroundColor: (STATUS_COLORS[task.status ?? 'not_started'] ?? '#94a3b8') + '33' },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={`סטטוס: ${STATUS_LABELS[task.status ?? 'not_started'] ?? ''}`}
+              >
+                <Text
+                  style={[
+                    styles.statusChipText,
+                    { color: STATUS_COLORS[task.status ?? 'not_started'] ?? '#94a3b8' },
+                  ]}
+                >
+                  {STATUS_LABELS[task.status ?? 'not_started'] ?? task.status}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => router.push(`/task/${task.id}` as Href)}
+                style={styles.personTaskBody}
+                accessibilityRole="button"
+              >
+                <Text style={styles.contextLine} numberOfLines={2}>{task.title}</Text>
+                {task.dueDate ? (
+                  <Text style={styles.contextMuted}>{shortDay(task.dueDate)}</Text>
+                ) : null}
+              </Pressable>
+            </View>
+          ))}
+          {morePersonTasks > 0 ? (
+            <Pressable onPress={() => router.push('/tasks' as Href)} accessibilityRole="link" style={styles.linkHit}>
+              <Text style={styles.commitmentsLink}>הצג הכול ({openPersonTasks.length})</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {token ? <PersonQuickAdd token={token} personId={id} onAdded={() => void loadRelated()} /> : null}
+
+      {lastMeeting || form.notes.trim() ? (
+        <View style={styles.contextCard}>
+          <Text style={styles.contextTitle}>חשוב לדעת</Text>
+          {lastMeeting ? (
+            <Pressable
+              onPress={() => router.push(`/meeting/${lastMeeting.id}` as Href)}
+              accessibilityRole="link"
+              style={styles.linkHit}
+            >
+              <Text style={styles.contextMuted}>
+                פגישה אחרונה: {lastMeeting.title} · {shortDateLabel(lastMeeting.date)}
+              </Text>
+            </Pressable>
+          ) : null}
+          {form.notes.trim() ? <Text style={styles.contextLine}>{form.notes.trim()}</Text> : null}
+        </View>
+      ) : null}
+
+      {context && token ? (
         <TraitsBlock
           token={token}
           personId={id}
@@ -651,7 +819,7 @@ export default function PersonDetailScreen() {
           <View style={styles.captureRow}>
             <Text style={styles.contextTitle}>הקלטות קוליות</Text>
             <Pressable
-              onPress={() => router.push(`/record?personId=${encodeURIComponent(id ?? '')}&personName=${encodeURIComponent(name)}` as Href)}
+              onPress={() => router.push(`/record?personId=${encodeURIComponent(id)}&personName=${encodeURIComponent(name)}` as Href)}
               accessibilityRole="button"
               hitSlop={8}
             >
@@ -673,42 +841,193 @@ export default function PersonDetailScreen() {
           ))}
         </View>
       ) : null}
+    </>
+  )
 
-      <Text style={styles.label}>שם</Text>
-      <TextInput
-        value={name}
-        onChangeText={setName}
-        placeholder="שם מלא"
-        placeholderTextColor={colors.textMuted}
-        style={[styles.input, styles.inputRtl]}
-        textAlign="right"
-      />
+  const mergeBlock = (
+    <>
+      <Pressable
+        onPress={() => setMergeOpen((v) => !v)}
+        style={styles.secondaryBtn}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: mergeOpen }}
+        accessibilityLabel={`מזג את ${name} עם איש קשר אחר`}
+      >
+        <Text style={styles.secondaryText}>{mergeOpen ? 'סגור מיזוג' : 'מזג עם איש קשר אחר'}</Text>
+      </Pressable>
+      {mergeOpen && token ? (
+        <PersonMergePanel token={token} personId={id} personName={name} onMerged={() => router.back()} />
+      ) : null}
+    </>
+  )
 
-      <Text style={styles.label}>תפקיד</Text>
-      <TextInput
-        value={role}
-        onChangeText={setRole}
-        placeholder="תפקיד"
-        placeholderTextColor={colors.textMuted}
-        style={[styles.input, styles.inputRtl]}
-        textAlign="right"
-      />
+  // Arriving from the review queue's "מזג": the merge search comes first.
+  const detailsTab = (
+    <>
+      {mergeParam ? mergeBlock : null}
 
-      <Text style={styles.label}>חברה</Text>
-      <TextInput
-        value={company}
-        onChangeText={setCompany}
-        placeholder="חברה"
-        placeholderTextColor={colors.textMuted}
-        style={[styles.input, styles.inputRtl]}
-        textAlign="right"
-      />
+      <PersonFormFields form={form} onChange={patchForm} options={options} />
 
-      {token && id ? <PersonAliasesEditor token={token} personId={id} /> : null}
+      {token ? <PersonAliasesEditor token={token} personId={id} /> : null}
+
+      <View style={styles.blockHeader}>
+        <Text style={styles.sectionTitle}>פרויקטים ({linkedProjects.length})</Text>
+        <Pressable
+          onPress={openProjectPicker}
+          style={styles.linkHit}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: projectPickerOpen }}
+        >
+          <Text style={styles.commitmentsLink}>{projectPickerOpen ? 'סגור' : '+ שייך לפרויקט'}</Text>
+        </Pressable>
+      </View>
+      {projectPickerOpen ? (
+        <EntityPicker
+          options={(allProjects ?? [])
+            .filter((p) => !linkedProjects.some((linked) => linked.id === p.id))
+            .map((p) => ({ id: p.id, name: p.name, subtitle: p.worldName, color: p.color ?? '#38bdf8' }))}
+          placeholder="חיפוש פרויקט..."
+          emptyLabel="לא נמצא פרויקט"
+          loading={allProjects === null}
+          disabled={projectBusy}
+          onPick={(projectId) => void onAddToProject(projectId)}
+        />
+      ) : null}
+      {linkedProjects.length === 0 ? (
+        <Text style={styles.contextMuted}>לא משויך לפרויקטים</Text>
+      ) : (
+        linkedProjects.map((p) => (
+          <View key={p.id} style={styles.projectRow}>
+            <Pressable
+              onPress={() => router.push(`/project/${p.id}` as Href)}
+              style={styles.projectLink}
+              accessibilityRole="link"
+              accessibilityLabel={`פרויקט ${p.name}`}
+            >
+              <View style={[styles.projectDot, { backgroundColor: p.color ?? '#38bdf8' }]} />
+              <Text style={styles.projectName} numberOfLines={1}>{p.name}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void onRemoveFromProject(p.id)}
+              disabled={projectBusy}
+              style={styles.removeHit}
+              accessibilityRole="button"
+              accessibilityLabel={`הסר שיוך לפרויקט ${p.name}`}
+            >
+              <Text style={styles.removeText}>✕</Text>
+            </Pressable>
+          </View>
+        ))
+      )}
+
+      {mergeParam ? null : mergeBlock}
 
       <Pressable onPress={onDelete} style={styles.deleteBtn} accessibilityRole="button">
         <Text style={styles.deleteText}>מחק איש קשר</Text>
       </Pressable>
+    </>
+  )
+
+  const historyTab = (
+    <>
+      {meetings.length === 0 && meetingNotes.length === 0 ? (
+        <Text style={styles.emptyNote}>עוד לא היו פגישות עם איש הקשר הזה.</Text>
+      ) : null}
+      {meetingNotes.length > 0 ? (
+        <>
+          <Text style={styles.sectionTitle}>סיכומי ישיבות ({meetingNotes.length})</Text>
+          <MeetingNotesList
+            notes={meetingNotes}
+            onOpenMeeting={(meetingId) => router.push(`/meeting/${meetingId}` as Href)}
+          />
+        </>
+      ) : null}
+      {meetings.length > 0 ? (
+        <>
+          <Text style={styles.sectionTitle}>פגישות ({meetings.length})</Text>
+          <RelatedMeetingRows
+            meetings={meetings}
+            onOpen={(meetingId) => router.push(`/meeting/${meetingId}` as Href)}
+          />
+        </>
+      ) : null}
+    </>
+  )
+
+  return (
+    <FormSheetScaffold
+      title="פרטי איש קשר"
+      onSave={() => void onSave()}
+      saving={saving}
+      saveDisabled={!form.name.trim()}
+    >
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+
+      <Text style={styles.personName}>{name}</Text>
+      {form.role || form.company ? (
+        <Text style={styles.personSub}>{[form.role, form.company].filter(Boolean).join(' · ')}</Text>
+      ) : null}
+
+      {(meetingCount > 0 || taskCount > 0) && (
+        <View style={styles.stats}>
+          {meetingCount > 0 ? (
+            <Text style={styles.statText}>{meetingCount} פגישות</Text>
+          ) : null}
+          {taskCount > 0 ? (
+            <Text style={styles.statText}>{taskCount} משימות</Text>
+          ) : null}
+        </View>
+      )}
+
+      {tel || mail || linkedin ? (
+        <View style={styles.actionsRow}>
+          {tel ? (
+            <Pressable onPress={() => openExternal(tel)} style={styles.actionBtn} accessibilityRole="link">
+              <Text style={styles.actionText}>התקשר</Text>
+            </Pressable>
+          ) : null}
+          {mail ? (
+            <Pressable onPress={() => openExternal(mail)} style={styles.actionBtn} accessibilityRole="link">
+              <Text style={styles.actionText}>שלח מייל</Text>
+            </Pressable>
+          ) : null}
+          {linkedin ? (
+            <Pressable onPress={() => openExternal(linkedin)} style={styles.actionBtn} accessibilityRole="link">
+              <Text style={styles.actionText}>LinkedIn</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      <View style={styles.tabs} accessibilityRole="tablist">
+        {TABS.map((t) => {
+          const active = tab === t.key
+          return (
+            <Pressable
+              key={t.key}
+              onPress={() => setTab(t.key)}
+              style={[styles.tab, active && styles.tabActive]}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+            >
+              <Text style={[styles.tabText, active && styles.tabTextActive]}>{t.label}</Text>
+            </Pressable>
+          )
+        })}
+      </View>
+
+      {tab === 'meeting' ? meetingTab : tab === 'details' ? detailsTab : historyTab}
+      <OptionPickerSheet
+        visible={statusTask !== null}
+        title={statusTask ? `שינוי סטטוס · ${statusTask.title}` : 'שינוי סטטוס'}
+        options={STATUSES.map((key) => ({ id: key, label: STATUS_LABELS[key] ?? key }))}
+        selected={statusTask?.status ? [statusTask.status] : []}
+        searchPlaceholder="חיפוש סטטוס…"
+        onChange={(ids) => {
+          if (statusTask && ids[0]) applyTaskStatus(statusTask, ids[0])
+        }}
+        onClose={() => setStatusTask(null)}
+      />
     </FormSheetScaffold>
   )
 }
@@ -749,7 +1068,7 @@ const styles = StyleSheet.create({
   },
   traitLine: { textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
   traitLabel: { color: colors.text, fontSize: 15, fontWeight: '600', writingDirection: 'rtl' },
-  traitButton: { minHeight: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 12, backgroundColor: colors.accent, marginTop: 8 },
+  traitButton: { minHeight: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 8, backgroundColor: colors.accent, marginTop: 8 },
   traitButtonText: { color: '#0e1626', fontSize: 15, fontWeight: '700' },
   detailRow: { minHeight: 44, flexDirection: 'row-reverse', alignItems: 'center', gap: 8 },
   countPill: { color: colors.textMuted, backgroundColor: 'rgba(255,255,255,0.05)', borderRadius: 99, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden', fontVariant: ['tabular-nums'] },
@@ -767,36 +1086,111 @@ const styles = StyleSheet.create({
   pointTitle: { flex: 1, color: colors.text, fontSize: 13, textAlign: 'right', writingDirection: 'rtl' },
   pointScore: { color: colors.textMuted, fontSize: 12 },
   pointSentiment: { fontSize: 13, fontWeight: '700', width: 52, textAlign: 'left' },
-  label: {
+  personName: { color: colors.text, fontSize: 20, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl' },
+  personSub: { color: colors.textMuted, fontSize: 13, textAlign: 'right', writingDirection: 'rtl' },
+  actionsRow: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
+  actionBtn: {
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: radius.button,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceRaised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actionText: { color: colors.text, fontSize: 14, writingDirection: 'rtl' },
+  tabs: {
+    flexDirection: 'row-reverse',
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+    marginBottom: 8,
+  },
+  tab: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  tabActive: { borderBottomColor: colors.accent },
+  tabText: { color: colors.textNav, fontSize: 14, writingDirection: 'rtl' },
+  tabTextActive: { color: colors.accent, fontWeight: '700' },
+  summaryRow: { flexDirection: 'row-reverse', gap: 8, marginBottom: 4 },
+  summaryCard: {
+    flex: 1,
+    minHeight: 56,
+    backgroundColor: colors.surfaceCard,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.card,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    justifyContent: 'center',
+  },
+  summaryCardLate: { borderColor: colors.coral },
+  summaryLabel: { color: colors.textNav, fontSize: 11, textAlign: 'right', writingDirection: 'rtl' },
+  summaryCount: { fontSize: 24, fontWeight: '700', textAlign: 'right', fontVariant: ['tabular-nums'] },
+  summaryLate: { color: colors.coral, fontSize: 10, textAlign: 'right', writingDirection: 'rtl' },
+  emptyNote: {
     color: colors.textMuted,
     fontSize: 13,
+    textAlign: 'center',
+    writingDirection: 'rtl',
+    paddingVertical: 12,
+  },
+  linkHit: { minHeight: 44, justifyContent: 'center' },
+  sectionTitle: {
+    color: colors.textFaint,
+    fontSize: 12,
+    fontWeight: '700',
     textAlign: 'right',
     writingDirection: 'rtl',
     marginTop: 12,
   },
-  input: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    color: colors.text,
-    fontSize: 16,
-    minHeight: 48,
+  blockHeader: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
   },
-  inputRtl: { writingDirection: 'rtl' },
-  error: { color: colors.error, textAlign: 'center', writingDirection: 'rtl', paddingVertical: 4 },
-  deleteBtn: {
-    marginTop: 32,
+  projectRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 48,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  projectLink: { flex: 1, flexDirection: 'row-reverse', alignItems: 'center', gap: 10, minHeight: 48 },
+  projectDot: { width: 10, height: 10, borderRadius: 5 },
+  projectName: { flex: 1, color: colors.text, fontSize: 14, textAlign: 'right', writingDirection: 'rtl' },
+  removeHit: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  removeText: { color: colors.textNav, fontSize: 16 },
+  secondaryBtn: {
+    marginTop: 20,
     minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 12,
+    borderRadius: radius.button,
     borderWidth: 1,
-    borderColor: colors.coral + '66',
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceRaised,
   },
-  deleteText: { color: colors.coral, fontSize: 16, fontWeight: '600', writingDirection: 'rtl' },
+  secondaryText: { color: colors.text, fontSize: 15, writingDirection: 'rtl' },
+  error: { color: colors.error, textAlign: 'center', writingDirection: 'rtl', paddingVertical: 4 },
+  deleteBtn: {
+    marginTop: 24,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.button,
+    borderWidth: 1,
+    borderColor: colors.dangerBorder,
+    backgroundColor: colors.danger,
+  },
+  deleteText: { color: colors.dangerText, fontSize: 16, fontWeight: '600', writingDirection: 'rtl' },
   personTaskRow: {
     flexDirection: 'row-reverse',
     alignItems: 'center',

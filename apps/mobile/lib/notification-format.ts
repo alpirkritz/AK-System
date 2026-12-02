@@ -31,7 +31,14 @@ export function parseNotificationBody(body: string): NotificationBlock[] {
       continue
     }
 
-    const bullet = /^[-*+]\s+(.*)$/.exec(line)
+    // WhatsApp-style bold-only line (`*#general*`) is a section label.
+    const waBold = /^\*([^*]+)\*:?$/.exec(line)
+    if (waBold) {
+      blocks.push({ kind: 'heading', level: 3, text: waBold[1]!.trim() })
+      continue
+    }
+
+    const bullet = /^(?:[-*+•·]\s+)(.*)$/.exec(line)
     if (bullet) {
       blocks.push({ kind: 'bullet', text: stripInline(bullet[1]!) })
       continue

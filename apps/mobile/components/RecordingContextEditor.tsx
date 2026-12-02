@@ -6,7 +6,8 @@
  */
 
 import { useState } from 'react'
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Pressable, StyleSheet, View } from 'react-native'
+import { Text, TextInput } from './Text'
 import { type MobileProject } from '../lib/data'
 import { colors } from '../lib/theme'
 
@@ -138,7 +139,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 10,
+    borderRadius: 8,
     paddingHorizontal: 12,
     color: colors.text,
     backgroundColor: colors.surface,

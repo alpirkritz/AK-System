@@ -2,18 +2,29 @@ import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Linking,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native'
+import { Text, TextInput } from '../../components/Text'
 import { Card } from '../../components/Card'
 import { EmptyState } from '../../components/EmptyState'
 import { FilterChips } from '../../components/FilterChips'
+import { useBringFocusedFieldIntoView } from '../../components/KeyboardSafe'
 import { useAuth } from '../../lib/auth'
+import {
+  createFeedSource,
+  deleteFeedSource,
+  fetchFeedSources,
+  type FeedSource,
+  type FeedSourceCategory,
+} from '../../lib/data-secondary'
+import { isHttpUrl } from '../../lib/secondary-format'
 import {
   fetchFeedDigest,
   fetchFeedItems,
@@ -33,7 +44,14 @@ import {
   type FeedListCategory,
 } from '../../lib/feed'
 import { storage } from '../../lib/storage'
-import { colors } from '../../lib/theme'
+import { colors, radius } from '../../lib/theme'
+
+type UpdatesView = 'feed' | 'sources'
+
+const VIEW_CHIPS = [
+  { key: 'feed', label: 'פיד' },
+  { key: 'sources', label: 'מקורות' },
+]
 
 function fmtDate(iso: string | null | undefined): string {
   if (!iso) return ''
@@ -66,6 +84,85 @@ export default function UpdatesScreen() {
   const [categoryReady, setCategoryReady] = useState(false)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hasLoaded = useRef(false)
+
+  // "מקורות" tab
+  const [view, setView] = useState<UpdatesView>('feed')
+  const [sources, setSources] = useState<FeedSource[] | null>(null)
+  const [sourcesError, setSourcesError] = useState<string | null>(null)
+  const [sourceName, setSourceName] = useState('')
+  const [sourceUrl, setSourceUrl] = useState('')
+  const [sourceCategory, setSourceCategory] = useState<FeedSourceCategory>('economics')
+  const [addingSource, setAddingSource] = useState(false)
+  const [deletingSourceId, setDeletingSourceId] = useState<string | null>(null)
+  const [sourceMessage, setSourceMessage] = useState<{ text: string; ok: boolean } | null>(null)
+  const sourcesScrollRef = useRef<ScrollView>(null)
+  useBringFocusedFieldIntoView(sourcesScrollRef)
+
+  const loadSources = useCallback(async () => {
+    if (!token) return
+    setSourcesError(null)
+    try {
+      setSources(await fetchFeedSources(token))
+    } catch (err) {
+      setSourcesError(err instanceof Error ? err.message : 'טעינת המקורות נכשלה')
+    }
+  }, [token])
+
+  useEffect(() => {
+    if (view === 'sources') void loadSources()
+  }, [view, loadSources])
+
+  const onAddSource = async () => {
+    const name = sourceName.trim()
+    const url = sourceUrl.trim()
+    if (!token || !name || !url || addingSource) return
+    if (!isHttpUrl(url)) {
+      setSourceMessage({ text: 'שגיאה: הכתובת צריכה להתחיל ב-http:// או https://', ok: false })
+      return
+    }
+    setAddingSource(true)
+    setSourceMessage(null)
+    try {
+      await createFeedSource(token, { name, url, category: sourceCategory })
+      setSourceName('')
+      setSourceUrl('')
+      setSourceCategory('economics')
+      setSourceMessage({ text: 'המקור נוסף. הרץ "סנכרן מקורות" בטאב פיד כדי למשוך כתבות.', ok: true })
+      await loadSources()
+    } catch (err) {
+      setSourceMessage({ text: `שגיאה: ${err instanceof Error ? err.message : 'ההוספה נכשלה'}`, ok: false })
+    } finally {
+      setAddingSource(false)
+    }
+  }
+
+  const onDeleteSource = (src: FeedSource) => {
+    Alert.alert('מחק מקור', `למחוק את ${src.name}?`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'מחק',
+        style: 'destructive',
+        onPress: async () => {
+          if (!token) return
+          setDeletingSourceId(src.id)
+          try {
+            await deleteFeedSource(token, src.id)
+            setSources((rows) => (rows ? rows.filter((r) => r.id !== src.id) : rows))
+            void load('silent')
+          } catch (err) {
+            setSourceMessage({ text: `שגיאה: ${err instanceof Error ? err.message : 'המחיקה נכשלה'}`, ok: false })
+          } finally {
+            setDeletingSourceId(null)
+          }
+        },
+      },
+    ])
+  }
+
+  const sourceCategoryChips = useMemo(
+    () => FEED_CATEGORIES.filter((c) => c.id !== 'all').map((c) => ({ key: c.id, label: c.label })),
+    [],
+  )
 
   const showNotice = (message: string) => {
     setNotice(message)
@@ -220,8 +317,110 @@ export default function UpdatesScreen() {
     )
   }
 
+  if (view === 'sources') {
+    const canAdd = !!sourceName.trim() && !!sourceUrl.trim() && !addingSource
+    return (
+      <View style={styles.flex}>
+        <FilterChips items={VIEW_CHIPS} selectedKey={view} onSelect={(k) => setView(k as UpdatesView)} />
+        <ScrollView
+          ref={sourcesScrollRef}
+          style={styles.flex}
+          contentContainerStyle={styles.sourcesContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          <Text style={styles.sourcesIntro}>
+            הוסף או הסר מקורות RSS. חשבונות X מרשימת המעקב של מיכה מופיעים כאן אוטומטית. אחרי זה הרץ "סנכרן מקורות" בטאב
+            פיד כדי למשוך פוסטים.
+          </Text>
+
+          <Card style={styles.sourcesCard}>
+            <Text style={styles.sourcesHeading}>מקורות קיימים{sources ? ` (${sources.length})` : ''}</Text>
+            {sourcesError ? (
+              <Pressable onPress={() => void loadSources()} style={styles.sourceRetry} accessibilityRole="button">
+                <Text style={styles.sourceError}>{sourcesError} · נסה שוב</Text>
+              </Pressable>
+            ) : sources === null ? (
+              <ActivityIndicator color={colors.accent} />
+            ) : sources.length === 0 ? (
+              <Text style={styles.sourcesEmpty}>אין מקורות. הוסף מקור בטופס.</Text>
+            ) : (
+              sources.map((src) => (
+                <View key={src.id} style={styles.sourceRow}>
+                  <View style={styles.sourceBody}>
+                    <Text style={styles.sourceName}>{src.name}</Text>
+                    <Text style={styles.sourceUrl} numberOfLines={1}>{src.url}</Text>
+                    <View style={styles.sourcePill}>
+                      <Text style={styles.sourcePillText}>{categoryLabel(src.category)}</Text>
+                    </View>
+                  </View>
+                  <Pressable
+                    onPress={() => onDeleteSource(src)}
+                    disabled={deletingSourceId === src.id}
+                    style={[styles.sourceDelete, deletingSourceId === src.id && styles.actionDisabled]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`מחק מקור ${src.name}`}
+                  >
+                    <Text style={styles.sourceDeleteText}>מחק</Text>
+                  </Pressable>
+                </View>
+              ))
+            )}
+          </Card>
+
+          <Card style={styles.sourcesCard}>
+            <Text style={styles.sourcesTitle}>הוסף מקור</Text>
+            <Text style={styles.sourceLabel}>שם (תצוגה)</Text>
+            <TextInput
+              value={sourceName}
+              onChangeText={setSourceName}
+              placeholder="למשל: TheMarker"
+              placeholderTextColor={colors.textFaint}
+              style={styles.sourceInput}
+              textAlign="right"
+              maxLength={200}
+              accessibilityLabel="שם המקור"
+            />
+            <Text style={styles.sourceLabel}>כתובת RSS</Text>
+            <TextInput
+              value={sourceUrl}
+              onChangeText={setSourceUrl}
+              placeholder="https://..."
+              placeholderTextColor={colors.textFaint}
+              style={[styles.sourceInput, styles.sourceInputLtr]}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              accessibilityLabel="כתובת RSS"
+            />
+            <Text style={styles.sourceLabel}>קטגוריה</Text>
+            <View style={styles.sourceChips}>
+              <FilterChips
+                items={sourceCategoryChips}
+                selectedKey={sourceCategory}
+                onSelect={(k) => setSourceCategory(k as FeedSourceCategory)}
+              />
+            </View>
+            <Pressable
+              onPress={() => void onAddSource()}
+              disabled={!canAdd}
+              style={[styles.actionBtn, styles.actionPrimary, styles.sourceAdd, !canAdd && styles.actionDisabled]}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canAdd, busy: addingSource }}
+            >
+              <Text style={styles.actionPrimaryText}>{addingSource ? 'מוסיף...' : 'הוסף מקור'}</Text>
+            </Pressable>
+            {sourceMessage ? (
+              <Text style={sourceMessage.ok ? styles.sourceOk : styles.sourceError}>{sourceMessage.text}</Text>
+            ) : null}
+          </Card>
+        </ScrollView>
+      </View>
+    )
+  }
+
   return (
     <View style={styles.flex}>
+      <FilterChips items={VIEW_CHIPS} selectedKey={view} onSelect={(k) => setView(k as UpdatesView)} />
       <View style={styles.actions}>
         <Pressable
           onPress={() => void onSync()}
@@ -329,7 +528,7 @@ const styles = StyleSheet.create({
   actionBtn: {
     minHeight: 44,
     paddingHorizontal: 16,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -454,4 +653,61 @@ const styles = StyleSheet.create({
   },
   meta: { color: colors.textMuted, fontSize: 12, writingDirection: 'rtl' },
   pressed: { opacity: 0.75 },
+  sourcesContent: { padding: 16, paddingTop: 8, paddingBottom: 40, gap: 12 },
+  sourcesIntro: { color: colors.textFaint, fontSize: 13, lineHeight: 19, textAlign: 'right', writingDirection: 'rtl' },
+  sourcesCard: { gap: 8 },
+  sourcesHeading: { color: colors.textFaint, fontSize: 12, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl' },
+  sourcesTitle: { color: colors.text, fontSize: 15, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl' },
+  sourcesEmpty: { color: colors.textMuted, fontSize: 13, textAlign: 'center', writingDirection: 'rtl', paddingVertical: 16 },
+  sourceRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  sourceBody: { flex: 1, gap: 4, alignItems: 'flex-end' },
+  sourceName: { color: colors.text, fontSize: 14, fontWeight: '600', textAlign: 'right', writingDirection: 'rtl' },
+  sourceUrl: { color: colors.textNav, fontSize: 12, alignSelf: 'stretch', textAlign: 'right' },
+  sourcePill: {
+    backgroundColor: colors.accent + '22',
+    borderColor: colors.accent + '44',
+    borderWidth: 1,
+    borderRadius: radius.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 1,
+  },
+  sourcePillText: { color: colors.accent, fontSize: 11, writingDirection: 'rtl' },
+  sourceDelete: {
+    minHeight: 44,
+    minWidth: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    borderRadius: radius.button,
+    borderWidth: 1,
+    backgroundColor: colors.danger,
+    borderColor: colors.dangerBorder,
+  },
+  sourceDeleteText: { color: colors.dangerText, fontSize: 13, fontWeight: '600' },
+  sourceRetry: { minHeight: 44, justifyContent: 'center' },
+  sourceLabel: { color: colors.textFaint, fontSize: 12, fontWeight: '600', textAlign: 'right', writingDirection: 'rtl', marginTop: 4 },
+  sourceInput: {
+    backgroundColor: colors.surfaceHover,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.input,
+    color: colors.text,
+    fontSize: 15,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    writingDirection: 'rtl',
+  },
+  sourceInputLtr: { writingDirection: 'ltr', textAlign: 'left' },
+  // FilterChips pads itself by 16; pull it back to the card's edge.
+  sourceChips: { marginHorizontal: -16 },
+  sourceAdd: { marginTop: 4, borderRadius: radius.button },
+  sourceOk: { color: colors.success, fontSize: 13, lineHeight: 19, textAlign: 'right', writingDirection: 'rtl' },
+  sourceError: { color: colors.error, fontSize: 13, lineHeight: 19, textAlign: 'right', writingDirection: 'rtl' },
 })

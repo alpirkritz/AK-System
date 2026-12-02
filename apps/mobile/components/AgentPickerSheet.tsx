@@ -1,4 +1,5 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Text } from './Text'
 import { colors } from '../lib/theme'
 import { BottomSheetScaffold } from './BottomSheetScaffold'
 
@@ -19,6 +20,8 @@ type Props = {
 }
 
 /** Bottom sheet to choose general assistant vs specialist agent. */
+const HUGO_AGENT_ID = '01_Hugo_orchestrator'
+
 export function AgentPickerSheet({
   visible,
   onClose,
@@ -26,6 +29,8 @@ export function AgentPickerSheet({
   selectedId,
   onSelect,
 }: Props) {
+  // The general chat is Hugo himself, so he is not listed again as a specialist (same as web).
+  const specialists = agents.filter((a) => a.id !== HUGO_AGENT_ID)
   const pick = (id: string) => {
     onSelect(id)
     onClose()
@@ -36,14 +41,14 @@ export function AgentPickerSheet({
       <ScrollView contentContainerStyle={styles.list}>
         <AgentRow
           selected={selectedId === GENERAL_AGENT_ID}
-          name="עוזר כללי"
+          name={agents.find((x) => x.id === HUGO_AGENT_ID)?.name ?? 'הוגו'}
           role="ראש מטה — שיחה חופשית"
           onPress={() => pick(GENERAL_AGENT_ID)}
         />
-        {agents.length > 0 ? (
+        {specialists.length > 0 ? (
           <>
             <Text style={styles.section}>סוכנים מומחים</Text>
-            {agents.map((a) => (
+            {specialists.map((a) => (
               <AgentRow
                 key={a.id}
                 selected={selectedId === a.id}

@@ -1,8 +1,11 @@
 import { useRouter, type Href } from 'expo-router'
 import { useState } from 'react'
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Alert, Pressable, StyleSheet, View } from 'react-native'
+import { Text } from './Text'
+import { CommitmentContextToggle } from './CommitmentContextToggle'
 import { useAuth } from '../lib/auth'
 import { completeWaiting, type MobileWaitingBuckets, type MobileWaitingItem } from '../lib/data'
+import { hasStoredContext } from '../lib/secondary-format'
 import { colors } from '../lib/theme'
 import {
   WAITING_SECTIONS, dueLabel, dueNow, groupByPerson, groupByPersonUrgentFirst, waitingSourceName,
@@ -15,10 +18,14 @@ type RowProps = {
   overdue?: boolean
   /** Called after the item was closed, so the screen can drop it. */
   onDone: (item: MobileWaitingItem) => void
+  /** Opens a commitment row as an editable task; without it the row opens its meeting, if any. */
+  onOpenCommitment?: OpenCommitment
 }
 
+type OpenCommitment = (commitmentId: string) => void
+
 /** What first, then who, when and where from. A circle on the left closes it. */
-export function WaitingRow({ item, showPerson = true, overdue = false, onDone }: RowProps) {
+export function WaitingRow({ item, showPerson = true, overdue = false, onDone, onOpenCommitment }: RowProps) {
   const { token } = useAuth()
   const router = useRouter()
   const [busy, setBusy] = useState(false)
@@ -44,20 +51,27 @@ export function WaitingRow({ item, showPerson = true, overdue = false, onDone }:
 
   return (
     <View style={styles.row}>
-      <Pressable
-        style={styles.body}
-        accessibilityRole="button"
-        onPress={() => {
-          if (item.kind === 'task') router.push(`/task/${item.id}` as Href)
-          else if (item.meetingId) router.push(`/meeting/${item.meetingId}` as Href)
-        }}
-      >
-        <Text style={styles.title}>{item.title}</Text>
-        <Text style={[styles.meta, overdue && styles.metaOverdue]}>
-          {overdue ? 'באיחור · ' : ''}
-          {meta.join(' · ')}
-        </Text>
-      </Pressable>
+      <View style={styles.body}>
+        <Pressable
+          style={styles.bodyPress}
+          accessibilityRole="button"
+          accessibilityHint={item.kind === 'commitment' && onOpenCommitment ? 'פתח לעריכה' : undefined}
+          onPress={() => {
+            if (item.kind === 'task') router.push(`/task/${item.id}` as Href)
+            else if (onOpenCommitment) onOpenCommitment(item.id)
+            else if (item.meetingId) router.push(`/meeting/${item.meetingId}` as Href)
+          }}
+        >
+          <Text style={styles.title}>{item.title}</Text>
+          <Text style={[styles.meta, overdue && styles.metaOverdue]}>
+            {overdue ? 'באיחור · ' : ''}
+            {meta.join(' · ')}
+          </Text>
+        </Pressable>
+        {item.kind === 'commitment' && hasStoredContext(item.source) ? (
+          <CommitmentContextToggle commitmentId={item.id} />
+        ) : null}
+      </View>
       <Pressable
         onPress={close}
         disabled={busy}
@@ -76,11 +90,12 @@ type Props = {
   view: WaitingView
   showPerson?: boolean
   onDone: (item: MobileWaitingItem) => void
+  onOpenCommitment?: OpenCommitment
 }
 
 function PersonBlocks({
-  groups, overdueIds, onDone,
-}: { groups: ReturnType<typeof groupByPerson>; overdueIds: Set<string>; onDone: RowProps['onDone'] }) {
+  groups, overdueIds, onDone, onOpenCommitment,
+}: { groups: ReturnType<typeof groupByPerson>; overdueIds: Set<string>; onDone: RowProps['onDone']; onOpenCommitment?: OpenCommitment }) {
   const router = useRouter()
   return (
     <View style={styles.blocks}>
@@ -90,7 +105,7 @@ function PersonBlocks({
             <Text style={styles.person}>{g.personName}</Text>
           </Pressable>
           {g.items.map((i) => (
-            <WaitingRow key={`${i.kind}-${i.id}`} item={i} showPerson={false} overdue={overdueIds.has(i.id)} onDone={onDone} />
+            <WaitingRow key={`${i.kind}-${i.id}`} item={i} showPerson={false} overdue={overdueIds.has(i.id)} onDone={onDone} onOpenCommitment={onOpenCommitment} />
           ))}
         </View>
       ))}
@@ -100,8 +115,8 @@ function PersonBlocks({
 
 /** Today first; the late ones sit below, folded, so a long backlog cannot bury today. */
 function TodayView({
-  buckets, overdueIds, onDone,
-}: { buckets: MobileWaitingBuckets; overdueIds: Set<string>; onDone: RowProps['onDone'] }) {
+  buckets, overdueIds, onDone, onOpenCommitment,
+}: { buckets: MobileWaitingBuckets; overdueIds: Set<string>; onDone: RowProps['onDone']; onOpenCommitment?: OpenCommitment }) {
   const [showLate, setShowLate] = useState(false)
   return (
     <View style={styles.blocks}>
@@ -110,7 +125,7 @@ function TodayView({
         {buckets.today.length === 0 ? (
           <Text style={styles.meta}>אף אחד לא חייב לך משהו להיום</Text>
         ) : (
-          <PersonBlocks groups={groupByPerson(buckets.today)} overdueIds={overdueIds} onDone={onDone} />
+          <PersonBlocks groups={groupByPerson(buckets.today)} overdueIds={overdueIds} onDone={onDone} onOpenCommitment={onOpenCommitment} />
         )}
       </View>
       {buckets.overdue.length > 0 ? (
@@ -121,7 +136,7 @@ function TodayView({
             </Text>
           </Pressable>
           {showLate ? (
-            <PersonBlocks groups={groupByPerson(buckets.overdue)} overdueIds={overdueIds} onDone={onDone} />
+            <PersonBlocks groups={groupByPerson(buckets.overdue)} overdueIds={overdueIds} onDone={onDone} onOpenCommitment={onOpenCommitment} />
           ) : null}
         </View>
       ) : null}
@@ -130,11 +145,11 @@ function TodayView({
 }
 
 /** One list, three shapes: today (late + due, by person), by person, or by time. */
-export function WaitingListView({ buckets, view, showPerson = true, onDone }: Props) {
+export function WaitingListView({ buckets, view, showPerson = true, onDone, onOpenCommitment }: Props) {
   const overdueIds = new Set(buckets.overdue.map((i) => i.id))
-  if (view === 'today') return <TodayView buckets={buckets} overdueIds={overdueIds} onDone={onDone} />
+  if (view === 'today') return <TodayView buckets={buckets} overdueIds={overdueIds} onDone={onDone} onOpenCommitment={onOpenCommitment} />
   if (view === 'person') {
-    return <PersonBlocks groups={groupByPersonUrgentFirst(buckets)} overdueIds={overdueIds} onDone={onDone} />
+    return <PersonBlocks groups={groupByPersonUrgentFirst(buckets)} overdueIds={overdueIds} onDone={onDone} onOpenCommitment={onOpenCommitment} />
   }
   return (
     <View style={styles.blocks}>
@@ -150,7 +165,7 @@ export function WaitingListView({ buckets, view, showPerson = true, onDone }: Pr
             {s.label}
           </Text>
           {buckets[s.key].map((i) => (
-            <WaitingRow key={`${i.kind}-${i.id}`} item={i} showPerson={showPerson} overdue={s.key === 'overdue'} onDone={onDone} />
+            <WaitingRow key={`${i.kind}-${i.id}`} item={i} showPerson={showPerson} overdue={s.key === 'overdue'} onDone={onDone} onOpenCommitment={onOpenCommitment} />
           ))}
         </View>
       ))}
@@ -172,10 +187,11 @@ const styles = StyleSheet.create({
   person: { color: colors.textMuted, fontSize: 13, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 2 },
   section: { color: colors.textMuted, fontSize: 12, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl' },
   row: { flexDirection: 'row-reverse', alignItems: 'flex-start', gap: 10, paddingVertical: 6 },
-  body: { flex: 1, gap: 2 },
+  body: { flex: 1 },
+  bodyPress: { gap: 2 },
   title: { color: colors.text, fontSize: 15, textAlign: 'right', writingDirection: 'rtl' },
   meta: { color: colors.textMuted, fontSize: 12, textAlign: 'right', writingDirection: 'rtl' },
   metaOverdue: { color: colors.error },
-  check: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  check: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   checkIcon: { color: colors.accent, fontSize: 22 },
 })
