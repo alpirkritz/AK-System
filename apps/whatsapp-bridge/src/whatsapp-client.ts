@@ -12,7 +12,7 @@ import {
 } from '@whiskeysockets/baileys'
 import { Boom } from '@hapi/boom'
 import pino from 'pino'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
   config,
@@ -45,6 +45,7 @@ import {
 } from './dm-capture.js'
 import { ingestHistoryMessages, noteCapturedMessageId } from './history-sync.js'
 import { extractText, messageTimestampMs, senderNameFor } from './message-fields.js'
+import { clearAuthState } from './auth-state.js'
 import {
   DECRYPT_WINDOW_MS,
   DisconnectLog,
@@ -761,7 +762,7 @@ export async function startPairing(timeoutMs = 15_000): Promise<{ connected: boo
     }
   }
   if (lastError?.startsWith('Logged out')) {
-    rmSync(config.authStatePath, { recursive: true, force: true })
+    clearAuthState(config.authStatePath)
   }
   currentQr = null
   lastError = null
