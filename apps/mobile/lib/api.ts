@@ -230,6 +230,11 @@ export type MobileNotificationRoute =
   | '/settings/developer'
   | '/meeting/[id]'
   | '/task/[id]'
+  | '/commitments'
+  | '/waiting'
+  | '/relationships'
+  | '/record'
+  | '/notifications'
 
 export type MobileNotificationTarget = {
   pathname: MobileNotificationRoute
@@ -279,6 +284,10 @@ export function mobileRouteForNotificationUrl(url: string): MobileNotificationTa
   if (path.startsWith('/agents')) {
     return agent ? { pathname: '/chat', agent } : { pathname: '/agents' }
   }
+  if (path.startsWith('/commitments')) return { pathname: '/commitments' }
+  if (path.startsWith('/waiting')) return { pathname: '/waiting' }
+  if (path.startsWith('/relationships')) return { pathname: '/relationships' }
+  if (path.startsWith('/voice')) return { pathname: '/record' }
   if (path.startsWith('/people')) return { pathname: '/people' }
   // Ids keep their original case — only the path prefix is matched lower-cased.
   const idAfter = (prefix: string) => {
@@ -303,7 +312,15 @@ export function mobileRouteForNotificationUrl(url: string): MobileNotificationTa
   if (path.startsWith('/settings')) return { pathname: '/more' }
   if (path.startsWith('/account')) return { pathname: '/account' }
   if (path === '' || path === '/') return { pathname: '/' }
-  return { pathname: '/' }
+  // Unknown destination: stay on the notifications screen instead of the dashboard.
+  return { pathname: '/notifications' }
+}
+
+/** A notification URL that opens a real, specific mobile screen (not the inbox or dashboard). */
+export function isMobileRoutableNotificationUrl(url: string): boolean {
+  if (!isNavigableNotificationUrl(url)) return false
+  const { pathname } = mobileRouteForNotificationUrl(url)
+  return pathname !== '/notifications' && pathname !== '/'
 }
 
 export type AgentSummary = {

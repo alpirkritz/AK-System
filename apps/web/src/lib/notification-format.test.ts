@@ -60,4 +60,11 @@ describe('parseNotificationBody', () => {
       { kind: 'numbered', marker: '1', text: 'שלב' },
     ])
   })
+
+  it('treats WhatsApp bold-only lines as section labels and • as bullets', () => {
+    expect(parseNotificationBody('*#general*\n• אחד')).toEqual([
+      { kind: 'heading', level: 3, text: '#general' },
+      { kind: 'bullet', text: 'אחד' },
+    ])
+  })
 })

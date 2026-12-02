@@ -39,7 +39,7 @@ export default ({ config }: ConfigContext): ExpoConfig =>
     },
     android: {
       package: 'com.alpir.helm',
-      versionCode: 12,
+      versionCode: 14,
       // Resize the window when the keyboard opens so the chat composer stays visible.
       softwareKeyboardLayoutMode: 'resize',
       adaptiveIcon: {

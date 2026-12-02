@@ -19,7 +19,7 @@ import {
   archiveNotification,
   fetchNotifications,
   fetchNotificationById,
-  isNavigableNotificationUrl,
+  isMobileRoutableNotificationUrl,
   markNotificationRead,
   mobileRouteForNotificationUrl,
   notificationHref,
@@ -503,7 +503,7 @@ export default function NotificationsScreen() {
                   })}
                 </ScrollView>
                 <View style={styles.modalActions}>
-                  {isNavigableNotificationUrl(selected.url) ? (
+                  {isMobileRoutableNotificationUrl(selected.url) ? (
                     <Pressable
                       style={styles.primaryBtn}
                       onPress={() => {
