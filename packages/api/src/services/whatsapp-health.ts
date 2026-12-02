@@ -33,7 +33,14 @@ export type HealthProblem = 'unreachable' | 'disconnected' | 'stale'
 
 export interface HealthInput {
   /** null when the bridge could not be reached. */
-  status: { connected: boolean; lastError: string | null } | null
+  status: {
+    connected: boolean
+    lastError: string | null
+    /** Bridge decided only a fresh QR pairing can fix the session (older bridges omit it). */
+    needsRepair?: boolean
+    /** Status code of the newest disconnect the bridge recorded. */
+    lastDisconnectCode?: number | null
+  } | null
   statusError: string | null
   /** Newest stored group or DM message (ms), null when there are none. */
   lastMessageTs: number | null
@@ -82,7 +89,17 @@ export function evaluateWhatsappHealth(input: HealthInput): HealthVerdict {
     return { healthy: false, problem: 'unreachable', silentHours: null, detail: `הגשר לא עונה${statusError ? ` (${statusError})` : ''}` }
   }
   if (!status.connected) {
-    return { healthy: false, problem: 'disconnected', silentHours: null, detail: `הגשר מנותק מוואטסאפ${status.lastError ? ` (${status.lastError})` : ''}` }
+    const why = [status.lastError, status.lastDisconnectCode != null ? `קוד ${status.lastDisconnectCode}` : null].filter(Boolean).join(', ')
+    return { healthy: false, problem: 'disconnected', silentHours: null, detail: `הגשר מנותק מוואטסאפ${why ? ` (${why})` : ''}` }
+  }
+  if (status.needsRepair) {
+    // The bridge already restarted once and messages still fail to decrypt — no need to wait for STALE_HOURS.
+    return {
+      healthy: false,
+      problem: 'stale',
+      silentHours: null,
+      detail: `הגשר מחובר אבל הודעות לא מפוענחות גם אחרי הפעלה מחדש${status.lastError ? ` (${status.lastError})` : ''}. צריך לחבר מחדש (סריקת QR).`,
+    }
   }
   const start = dayStartMs(now, timeZone)
   // Night silence never counts: the clock starts at the later of the last message and 07:00.
@@ -145,7 +162,13 @@ export async function runWhatsappHealthCheck(db: Db, now = new Date()): Promise<
   let statusError: string | null = null
   try {
     const s = await getBridgeStatus()
-    status = { connected: !!s.connected, lastError: s.lastError ?? null }
+    const last = s.recentDisconnects?.[s.recentDisconnects.length - 1]
+    status = {
+      connected: !!s.connected,
+      lastError: s.lastError ?? null,
+      needsRepair: !!s.needsRepair,
+      lastDisconnectCode: last?.statusCode ?? null,
+    }
   } catch (err) {
     statusError = err instanceof Error ? err.message : 'unreachable'
   }

@@ -37,6 +37,18 @@ describe('evaluateWhatsappHealth', () => {
     expect(evaluateWhatsappHealth(input({ now: noon, lastMessageTs: Date.parse('2026-11-13T21:00:00Z') })).problem).toBe('stale')
   })
 
+  it('alerts at once when the bridge says only a re-pair can help', () => {
+    const v = evaluateWhatsappHealth(input({ status: { ...ok, needsRepair: true } }))
+    expect(v.healthy).toBe(false)
+    expect(v.problem).toBe('stale')
+    expect(v.detail).toContain('QR')
+  })
+
+  it('includes the disconnect code in the disconnected detail', () => {
+    const v = evaluateWhatsappHealth(input({ status: { connected: false, lastError: 'Connection closed (405)', lastDisconnectCode: 405 } }))
+    expect(v.detail).toContain('405')
+  })
+
   it('flags disconnected and unreachable bridges immediately', () => {
     expect(evaluateWhatsappHealth(input({ status: { connected: false, lastError: 'Logged out' } })).problem).toBe('disconnected')
     expect(evaluateWhatsappHealth(input({ status: null, statusError: 'ECONNREFUSED' })).problem).toBe('unreachable')

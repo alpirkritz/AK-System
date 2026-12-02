@@ -1,6 +1,5 @@
 import {
   makeWASocket,
-  DisconnectReason,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   jidNormalizedUser,
@@ -46,6 +45,17 @@ import {
 } from './dm-capture.js'
 import { ingestHistoryMessages, noteCapturedMessageId } from './history-sync.js'
 import { extractText, messageTimestampMs, senderNameFor } from './message-fields.js'
+import {
+  DECRYPT_WINDOW_MS,
+  DisconnectLog,
+  STABLE_OPEN_MS,
+  WindowCounter,
+  decideOnClose,
+  decideOnDecryptStorm,
+  isDecryptFailureLog,
+  shouldRestartForSilence,
+  type DisconnectRecord,
+} from './connection-health.js'
 
 export interface BridgeStatus {
   connected: boolean
@@ -57,6 +67,14 @@ export interface BridgeStatus {
   replyEnabled: boolean
   dmAllowlist: number
   watchedGroups: number
+  /** Last disconnects with their WhatsApp status codes (newest last). */
+  recentDisconnects: DisconnectRecord[]
+  /** Messages that failed to decrypt in the last 10 minutes. */
+  decryptFailures10m: number
+  /** True when only a fresh QR pairing can fix the session. */
+  needsRepair: boolean
+  lastOpenAt: number | null
+  lastEventAt: number | null
 }
 
 let sock: WASocket | null = null
@@ -209,7 +227,29 @@ function shouldSkipInboundEcho(remoteJid: string, text: string, fromMe: boolean)
   return key === lastOutbound.textKey || lastOutbound.textKey.startsWith(key.slice(0, 40))
 }
 
-const logger = pino({ level: process.env.LOG_LEVEL || 'info' })
+// Health bookkeeping — see connection-health.ts / docs/specs/whatsapp-bridge-self-healing.md.
+const disconnectLog = new DisconnectLog()
+const decryptFailures = new WindowCounter(DECRYPT_WINDOW_MS)
+const decryptedOk = new WindowCounter(DECRYPT_WINDOW_MS)
+let reconnectAttempt = 0
+let lastOpenAt: number | null = null
+let lastEventAt: number | null = null
+let needsRepair = false
+let lastDecryptRestartAt: number | null = null
+let lastSilenceRestartAt: number | null = null
+let watchdogTimer: ReturnType<typeof setInterval> | null = null
+const WATCHDOG_INTERVAL_MS = 60_000
+
+const logger = pino({
+  level: process.env.LOG_LEVEL || 'info',
+  hooks: {
+    // Baileys reports undecryptable messages as error logs on the logger we hand it.
+    logMethod(args, method) {
+      if (isDecryptFailureLog(args[0])) decryptFailures.note(Date.now())
+      return method.apply(this, args)
+    },
+  },
+})
 
 async function forwardToAkWebhook(payload: {
   message: string
@@ -493,6 +533,7 @@ export async function startWhatsAppClient(): Promise<void> {
   })
 
   sock = socket
+  startConnectionWatchdog()
   chatStore.bind(socket.ev)
   socket.ev.on('messaging-history.set', ({ messages }) => {
     if (!messages?.length) return
@@ -522,6 +563,8 @@ export async function startWhatsAppClient(): Promise<void> {
       connected = true
       currentQr = null
       lastError = null
+      needsRepair = false
+      lastOpenAt = Date.now()
       if (socket.user?.id) {
         const self = jidNormalizedUser(socket.user.id)
         const liveLid = socket.user.lid ? jidNormalizedUser(socket.user.lid) : ''
@@ -535,24 +578,38 @@ export async function startWhatsAppClient(): Promise<void> {
       if (retiredSockets.has(socket)) return
       connected = false
       sock = null
-      const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode
-      const shouldReconnect = statusCode !== DisconnectReason.loggedOut
-      lastError = lastDisconnect?.error?.message ?? 'Connection closed'
+      const err = lastDisconnect?.error as Boom | undefined
+      const statusCode = err?.output?.statusCode
+      const openedFor = lastOpenAt ? Date.now() - lastOpenAt : 0
+      if (openedFor >= STABLE_OPEN_MS) reconnectAttempt = 0
+      const decision = decideOnClose(statusCode, reconnectAttempt)
+      lastError = decision.action === 'stop' ? decision.reason : (err?.message ?? decision.reason)
+      disconnectLog.add({
+        at: Date.now(),
+        statusCode: statusCode ?? null,
+        message: err?.message ?? 'Connection closed',
+        action: decision.action,
+      })
+      logger.warn({ statusCode, action: decision.action, reason: decision.reason, attempt: reconnectAttempt }, 'WhatsApp connection closed')
 
-      if (shouldReconnect) {
+      if (decision.action === 'reconnect') {
+        reconnectAttempt += 1
         if (reconnectTimer) clearTimeout(reconnectTimer)
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null
           void startWhatsAppClient()
-        }, 3000)
+        }, decision.delayMs)
       } else {
         currentQr = null
-        lastError = 'Logged out — delete auth state and re-pair'
+        needsRepair = decision.needsRepair
       }
     }
   })
 
   socket.ev.on('messages.upsert', async ({ messages, type }) => {
+    lastEventAt = Date.now()
+    // Messages that arrive with content decrypted fine; stubs mean decryption failed.
+    for (const m of messages) if (m.message) decryptedOk.note(lastEventAt)
     if (type !== 'notify' && type !== 'append') return
     for (const msg of messages) {
       const isGroup = msg.key.remoteJid?.endsWith('@g.us')
@@ -587,7 +644,74 @@ export function getStatus(): BridgeStatus {
     replyEnabled: config.replyEnabled,
     dmAllowlist: dmAllowlistSize(),
     watchedGroups: listEnabledGroupJids().length,
+    recentDisconnects: disconnectLog.recent(),
+    decryptFailures10m: decryptFailures.count(Date.now()),
+    needsRepair,
+    lastOpenAt,
+    lastEventAt,
   }
+}
+
+/** Close the current socket on purpose and reconnect with a freshly resolved WA Web version. */
+export function restartSocket(reason: string): void {
+  logger.warn({ reason }, 'Restarting WhatsApp socket')
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+  const old = sock
+  if (old) {
+    retiredSockets.add(old)
+    sock = null
+    try {
+      old.end(undefined)
+    } catch {
+      /* already closed */
+    }
+  }
+  connected = false
+  lastError = `Restarted: ${reason}`
+  void startWhatsAppClient()
+}
+
+function runWatchdog(now = Date.now()): void {
+  if (!connected) return
+  const storm = decideOnDecryptStorm({
+    failures: decryptFailures.count(now),
+    successes: decryptedOk.count(now),
+    now,
+    lastRestartAt: lastDecryptRestartAt,
+  })
+  if (storm === 'restart') {
+    lastDecryptRestartAt = now
+    restartSocket('decrypt failures with no readable messages')
+    return
+  }
+  if (storm === 'needs-repair' && !needsRepair) {
+    needsRepair = true
+    lastError = 'Messages keep failing to decrypt after a restart — re-pair with a new QR'
+    logger.error('WhatsApp session keys look corrupted — re-pair needed')
+    return
+  }
+  if (
+    shouldRestartForSilence({
+      connected,
+      now,
+      lastEventAt,
+      openedAt: lastOpenAt,
+      lastRestartAt: lastSilenceRestartAt,
+      timeZone: process.env.TZ || 'Asia/Jerusalem',
+    })
+  ) {
+    lastSilenceRestartAt = now
+    restartSocket('no WhatsApp events for a long daytime stretch')
+  }
+}
+
+function startConnectionWatchdog(): void {
+  if (watchdogTimer) return
+  watchdogTimer = setInterval(() => runWatchdog(), WATCHDOG_INTERVAL_MS)
+  if (typeof watchdogTimer.unref === 'function') watchdogTimer.unref()
 }
 
 export function getCurrentQr(): string | null {

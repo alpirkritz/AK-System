@@ -43,6 +43,10 @@ export interface BridgeStatus {
   akWebhookConfigured?: boolean
   akWebhookHost?: string
   replyEnabled?: boolean
+  /** Added by the self-healing bridge; absent on older builds. */
+  recentDisconnects?: { at: number; statusCode: number | null; message: string; action: string }[]
+  decryptFailures10m?: number
+  needsRepair?: boolean
 }
 
 export interface GroupRulePayload {
