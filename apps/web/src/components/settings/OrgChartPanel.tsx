@@ -66,7 +66,7 @@ function WorldChart({ worldId, worldName }: { worldId: string; worldName: string
           {children.length > 0 && <span className="text-[11px] text-[#647399]">{children.length}</span>}
         </div>
         {editing === m.personId && (
-          <MemberEditor member={m} worldId={worldId} onSaved={() => utils.orgChart.tree.invalidate({ worldId })} />
+          <MemberEditor member={m} members={members} worldId={worldId} onSaved={() => utils.orgChart.tree.invalidate({ worldId })} />
         )}
         {expanded && children.map((c) => render(c, depth + 1, seen))}
       </div>
@@ -84,7 +84,15 @@ function WorldChart({ worldId, worldName }: { worldId: string; worldName: string
   )
 }
 
-function MemberEditor({ member, worldId, onSaved }: { member: Member; worldId: string; onSaved: () => void }) {
+function MemberEditor({ member, members, worldId, onSaved }: { member: Member; members: Member[]; worldId: string; onSaved: () => void }) {
+  const [manager, setManager] = useState(member.managerId ?? '')
+  // Nobody below this person can be chosen as their manager (that would loop the chart).
+  const below = new Set<string>([member.personId])
+  for (let grew = true; grew; ) {
+    grew = false
+    for (const m of members) if (m.managerId && below.has(m.managerId) && !below.has(m.personId)) { below.add(m.personId); grew = true }
+  }
+  const options = members.filter((m) => !below.has(m.personId)).sort((a, b) => a.name.localeCompare(b.name))
   const [title, setTitle] = useState(member.title ?? '')
   const [notes, setNotes] = useState(member.stakeholderNotes ?? '')
   const save = trpc.orgChart.updateMember.useMutation({ onSuccess: onSaved })
@@ -93,6 +101,18 @@ function MemberEditor({ member, worldId, onSaved }: { member: Member; worldId: s
       <label className="block text-xs text-[#8d9bc0]">
         תפקיד
         <input className="input mt-1 w-full" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="למשל VP R&D" />
+      </label>
+      <label className="block text-xs text-[#8d9bc0]">
+        מנהל
+        <select className="input mt-1 w-full" value={manager} onChange={(e) => setManager(e.target.value)} data-testid="org-manager-select">
+          <option value="">ללא מנהל</option>
+          {options.map((m) => (
+            <option key={m.personId} value={m.personId}>
+              {m.name}
+              {m.title ? ` — ${m.title}` : ''}
+            </option>
+          ))}
+        </select>
       </label>
       <label className="block text-xs text-[#8d9bc0]">
         דגש אישי (הוגו והסיכומים ישתמשו בזה)
@@ -106,10 +126,11 @@ function MemberEditor({ member, worldId, onSaved }: { member: Member; worldId: s
         type="button"
         className="btn btn-primary text-xs py-1 px-3"
         disabled={save.isPending}
-        onClick={() => save.mutate({ personId: member.personId, worldId, title, stakeholderNotes: notes })}
+        onClick={() => save.mutate({ personId: member.personId, worldId, title, stakeholderNotes: notes, reportsToPersonId: manager || null })}
       >
         {save.isPending ? 'שומר…' : 'שמור'}
       </button>
+      {save.error && <span className="text-xs text-red-300 ms-2" role="alert">{save.error.message}</span>}
       {save.isSuccess && <span className="text-xs text-[#2dd4bf] ms-2">נשמר</span>}
     </div>
   )

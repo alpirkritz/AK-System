@@ -95,6 +95,36 @@ describe('org chart', () => {
     expect(translitKey('Duy')).toBeNull()
   })
 
+  it('links a chart row to an exact existing person via existingName, adding the full name as alias', async () => {
+    const now = new Date().toISOString()
+    await db.insert(people).values([
+      { id: 'p_matti', name: 'Matti', status: 'confirmed', source: 'manual', createdAt: now },
+      { id: 'p_bar', name: 'Bar Ramot', status: 'confirmed', source: 'manual', createdAt: now },
+    ])
+    const rows = [...ROWS, { name: 'Brand, Matityahu', supervisor: 'Kotin, David', location: 'Israel', type: 'FTE', existingName: 'Matti' }, { name: 'Nobody, Here', supervisor: 'Kotin, David', existingName: 'Missing Person' }]
+    const res = await importOrgChart(db, { worldId: 'ws_dragontail', rows, rootName: 'Bachar, Itzik' })
+    expect(res.linkedAcrossScripts).toContainEqual({ name: 'Matityahu Brand', existing: 'Matti' })
+    expect(res.ambiguous.map((a) => a.name)).toContain('Here Nobody')
+    expect((await db.select().from(people)).filter((p) => /matti/i.test(p.name))).toHaveLength(1)
+    const [row] = await db.select().from(personWorkspaces).where(eq(personWorkspaces.personId, 'p_matti'))
+    expect(row?.workspaceId).toBe('ws_dragontail')
+  })
+
+  it('changes a manager from the app and refuses a cycle', async () => {
+    const caller = await createTestCaller()
+    await importOrgChart(db, { worldId: 'ws_dragontail', rows: ROWS, rootName: 'Bachar, Itzik' })
+    const chart = (await loadOrgChart(db, 'ws_dragontail'))!
+    const id = (n: string) => chart.members.find((m) => m.name === n)!.personId
+    await caller.orgChart.updateMember({ personId: id('Shani Asaraf'), worldId: 'ws_dragontail', reportsToPersonId: id('Dor Perez') })
+    const after = (await loadOrgChart(db, 'ws_dragontail'))!.members.find((m) => m.name === 'Shani Asaraf')!
+    expect(after.managerId).toBe(id('Dor Perez'))
+    await expect(
+      caller.orgChart.updateMember({ personId: id('Itzik Bachar'), worldId: 'ws_dragontail', reportsToPersonId: id('Shani Asaraf') }),
+    ).rejects.toThrow(/מעגל/)
+    await caller.orgChart.updateMember({ personId: id('Shani Asaraf'), worldId: 'ws_dragontail', reportsToPersonId: null })
+    expect((await loadOrgChart(db, 'ws_dragontail'))!.members.find((m) => m.name === 'Shani Asaraf')!.managerId).toBeNull()
+  })
+
   it('keeps a title typed in the app when the chart cell is empty', async () => {
     await importOrgChart(db, { worldId: 'ws_dragontail', rows: ROWS, rootName: 'Bachar, Itzik' })
     const chart = (await loadOrgChart(db, 'ws_dragontail'))!

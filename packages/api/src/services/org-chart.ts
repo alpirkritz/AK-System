@@ -54,6 +54,8 @@ export interface OrgChartRow {
   title?: string | null
   /** Nicknames in any language: דוד, טינקו, Tinko … */
   aliases?: string[]
+  /** Exact name of a person already in the app who IS this chart row ("Matti" for "Matityahu Brand"). Skips guessing. */
+  existingName?: string | null
 }
 
 export interface OrgImportResult {
@@ -147,8 +149,26 @@ export async function importOrgChart(
   for (const row of rows) {
     const display = displayNameFromChart(row.name)
     const key = normalizeAlias(display)
-    const res = await resolvePerson(db, { name: display })
     let personId: string | null = null
+    if (row.existingName?.trim()) {
+      const wanted = normalizeAlias(row.existingName)
+      const hits = (await db.select({ id: people.id, name: people.name }).from(people)).filter((p) => normalizeAlias(p.name) === wanted)
+      if (hits.length === 1) {
+        personId = hits[0]!.id
+        result.linkedAcrossScripts.push({ name: display, existing: hits[0]!.name })
+        try {
+          await addAlias(db, personId, display, 'sync', { origin: 'org_chart' })
+        } catch (err) {
+          if (!(err instanceof AliasConflictError)) throw err
+        }
+        idByKey.set(key, personId)
+        nameByKey.set(key, display)
+        continue
+      }
+      result.ambiguous.push({ name: display, candidates: hits.map((h) => h.name) })
+      continue
+    }
+    const res = await resolvePerson(db, { name: display })
     if (res.kind === 'match') {
       personId = res.personId
     } else if (res.kind === 'suggestion') {

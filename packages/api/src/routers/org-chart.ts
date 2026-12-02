@@ -54,6 +54,20 @@ export const orgChartRouter = router({
       if (rest.reportsToPersonId && rest.reportsToPersonId === personId) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'אדם לא יכול לדווח לעצמו' })
       }
+      if (rest.reportsToPersonId) {
+        // Walk up from the proposed manager; reaching this person would make a cycle.
+        const rows = await ctx.db
+          .select({ personId: personWorkspaces.personId, managerId: personWorkspaces.reportsToPersonId })
+          .from(personWorkspaces)
+          .where(eq(personWorkspaces.workspaceId, worldId))
+        const up = new Map(rows.map((r) => [r.personId, r.managerId]))
+        if (!up.has(rest.reportsToPersonId)) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'המנהל לא שייך לעולם הזה' })
+        }
+        for (let cur: string | null | undefined = rest.reportsToPersonId, hops = 0; cur && hops < 500; cur = up.get(cur), hops++) {
+          if (cur === personId) throw new TRPCError({ code: 'BAD_REQUEST', message: 'זה ייצור מעגל: האדם כבר נמצא מעל המנהל שנבחר' })
+        }
+      }
       const patch: Record<string, string | null> = { updatedAt: new Date().toISOString() }
       for (const [k, v] of Object.entries(rest)) if (v !== undefined) patch[k] = typeof v === 'string' ? v.trim() || null : v
       const res = await ctx.db
