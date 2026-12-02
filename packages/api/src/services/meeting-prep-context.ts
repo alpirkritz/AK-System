@@ -13,6 +13,7 @@ import { systemMeetingSummaries, type SystemMeetingSummary } from './meeting-sum
 import { meetingPrepRelationship } from './person-context'
 import { listOpenInsights } from './harness-reasoner'
 import { orgLinesForPeople } from './org-chart'
+import { inMeetingWorld, meetingWorldId, worldIdByWorkspace } from './workspace-scope'
 
 type Db = ReturnType<typeof getDb>
 
@@ -88,15 +89,19 @@ export async function meetingPrepBundle(db: Db, lookup: MeetingPrepLookup): Prom
           .where(eq(meetingPeople.meetingId, meeting.id))
       : Promise.resolve([] as { id: string; name: string; role: string | null }[]),
     db
-      .select({ title: tasks.title, priority: tasks.priority, dueDate: tasks.dueDate, meetingId: tasks.meetingId, projectId: tasks.projectId })
+      .select({ title: tasks.title, priority: tasks.priority, dueDate: tasks.dueDate, meetingId: tasks.meetingId, projectId: tasks.projectId, workspaceId: tasks.workspaceId })
       .from(tasks)
       .where(eq(tasks.done, false)),
     db
-      .select({ id: meetings.id, title: meetings.title, date: meetings.date, seriesId: meetings.seriesId, projectId: meetings.projectId })
+      .select({ id: meetings.id, title: meetings.title, date: meetings.date, seriesId: meetings.seriesId, projectId: meetings.projectId, workspaceId: meetings.workspaceId })
       .from(meetings)
       .orderBy(desc(meetings.date)),
   ])
   const attendees = attendeeRows.filter((p) => !isSelfPersonName(p.name))
+  // World isolation: Dragontail prep must not pull DAZ tasks or meetings, and vice versa.
+  const worldOf = await worldIdByWorkspace(db)
+  const meetingWorld = await meetingWorldId(db, meeting, attendees.map((p) => p.id), worldOf).catch(() => null)
+  const worldFor = (workspaceId: string | null | undefined) => (workspaceId ? worldOf.get(workspaceId) ?? null : null)
 
   // Tasks: an explicit link first, then the project, then a shared topic (version-aware).
   const relatedOpenTasks: MeetingPrepBundle['relatedOpenTasks'] = []
@@ -107,6 +112,7 @@ export async function meetingPrepBundle(db: Db, lookup: MeetingPrepLookup): Prom
       : title && titlesShareTopic(task.title, title) ? 'topic'
       : null
     if (!why) continue
+    if (!inMeetingWorld(worldFor(task.workspaceId), meetingWorld, why !== 'topic')) continue
     relatedOpenTasks.push({
       title: task.title,
       priority: task.priority,
@@ -120,12 +126,14 @@ export async function meetingPrepBundle(db: Db, lookup: MeetingPrepLookup): Prom
   )
 
   // Meetings that belong with this one: same series, same project, or same topic.
-  const relation = (m: { id: string; title: string; seriesId: string | null; projectId: string | null }): 'series' | 'project' | 'topic' | null => {
+  const relation = (m: { id: string; title: string; seriesId: string | null; projectId: string | null; workspaceId: string | null }): 'series' | 'project' | 'topic' | null => {
     if (meeting && m.id === meeting.id) return null
-    if (meeting?.seriesId && m.seriesId === meeting.seriesId) return 'series'
-    if (meeting?.projectId && m.projectId === meeting.projectId) return 'project'
-    if (title && titlesShareTopic(m.title, title)) return 'topic'
-    return null
+    let why: 'series' | 'project' | 'topic' | null = null
+    if (meeting?.seriesId && m.seriesId === meeting.seriesId) why = 'series'
+    else if (meeting?.projectId && m.projectId === meeting.projectId) why = 'project'
+    else if (title && titlesShareTopic(m.title, title)) why = 'topic'
+    if (!why) return null
+    return inMeetingWorld(worldFor(m.workspaceId), meetingWorld, why !== 'topic') ? why : null
   }
   const relationById = new Map<string, 'series' | 'project' | 'topic'>()
   for (const m of allMeetings) {

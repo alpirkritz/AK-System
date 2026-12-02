@@ -114,7 +114,7 @@ async function runPreMeetingBriefing(request: NextRequest): Promise<NextResponse
       const crmPeople = linkedMeeting
         ? allPeople.filter((p) => linkedMeeting.peopleIds.includes(p.id))
         : []
-      const relatedTasks = selectRelatedOpenTasks(
+      const candidateTasks = selectRelatedOpenTasks(
         allTasks,
         linkedMeeting
           ? { id: linkedMeeting.id, projectId: linkedMeeting.projectId }
@@ -137,6 +137,9 @@ async function runPreMeetingBriefing(request: NextRequest): Promise<NextResponse
           console.warn('[cron/pre-meeting-briefing] prep bundle unavailable:', err instanceof Error ? err.message : err)
           return null
         })
+      // The bundle is world-scoped (Dragontail prep never lists DAZ tasks); keep only what it kept.
+      const scopedTitles = prepBundle ? new Set(prepBundle.relatedOpenTasks.map((t) => t.title)) : null
+      const relatedTasks = scopedTitles ? candidateTasks.filter((t) => scopedTitles.has(t.title)) : candidateTasks
       const lastMeeting = prepBundle?.previousMeetings[0]
       const previousSummary = lastMeeting
         ? [`${lastMeeting.date} · ${[lastMeeting.topic, lastMeeting.keyInsight].filter(Boolean).join(' — ')}`,

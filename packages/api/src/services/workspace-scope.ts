@@ -111,3 +111,56 @@ export async function mergeWorkspaces(db: Db, fromId: string, intoId: string): P
   await db.delete(workspaces).where(eq(workspaces.id, fromId))
   return counts
 }
+
+
+/** workspaceId → the id of the world it sits in (a world maps to itself). */
+export async function worldIdByWorkspace(db: Db): Promise<Map<string, string>> {
+  const rows = await db.select({ id: workspaces.id, parentId: workspaces.parentId }).from(workspaces)
+  return new Map(rows.map((r) => [r.id, r.parentId ?? r.id]))
+}
+
+/**
+ * The world a meeting belongs to: its own workspace, else the one world every attendee with a world
+ * shares. Null when it cannot be told — callers then do not filter by world.
+ */
+export async function meetingWorldId(
+  db: Db,
+  meeting: { workspaceId?: string | null } | null,
+  attendeeIds: string[],
+  worldOf: Map<string, string>,
+): Promise<string | null> {
+  if (meeting?.workspaceId) return worldOf.get(meeting.workspaceId) ?? null
+  if (attendeeIds.length === 0) return null
+  const rows = await db
+    .select({ personId: personWorkspaces.personId, workspaceId: personWorkspaces.workspaceId })
+    .from(personWorkspaces)
+    .where(inArray(personWorkspaces.personId, attendeeIds))
+  const perPerson = new Map<string, Set<string>>()
+  for (const r of rows) {
+    const world = worldOf.get(r.workspaceId)
+    if (!world) continue
+    if (!perPerson.has(r.personId)) perPerson.set(r.personId, new Set())
+    perPerson.get(r.personId)!.add(world)
+  }
+  if (perPerson.size === 0) return null
+  let common: Set<string> | null = null
+  for (const worlds of perPerson.values()) {
+    common = common ? new Set([...common].filter((w) => worlds.has(w))) : new Set(worlds)
+  }
+  return common && common.size === 1 ? [...common][0] : null
+}
+
+/**
+ * Whether an item may appear in a meeting's prep. Another world's item never does. An item with
+ * no world yet only does when it is explicitly linked (meeting / project / series), never by a
+ * shared word in the title. With no known meeting world nothing is filtered.
+ */
+export function inMeetingWorld(
+  itemWorld: string | null,
+  meetingWorld: string | null,
+  explicitlyLinked: boolean,
+): boolean {
+  if (!meetingWorld) return true
+  if (itemWorld) return itemWorld === meetingWorld
+  return explicitlyLinked
+}
