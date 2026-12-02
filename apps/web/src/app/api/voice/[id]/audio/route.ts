@@ -2,6 +2,7 @@ import * as fs from 'fs'
 import { Readable } from 'stream'
 import { NextResponse } from 'next/server'
 import { getDb, voiceRecordings, eq } from '@ak-system/database'
+import { ensureSeekableAudio } from '@ak-system/api'
 import { resolveRequestSession } from '@/lib/request-session'
 
 export const runtime = 'nodejs'
@@ -24,7 +25,9 @@ export async function GET(req: Request, { params }: { params: { id: string } }):
     .where(eq(voiceRecordings.id, params.id))
   if (!rec || !fs.existsSync(rec.audioPath)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const size = fs.statSync(rec.audioPath).size
+  // Browser recordings carry no duration/seek index; serve a lossless remux so seeking is exact.
+  const filePath = await ensureSeekableAudio(rec.audioPath, rec.mimeType)
+  const size = fs.statSync(filePath).size
   const baseHeaders: Record<string, string> = {
     'Content-Type': rec.mimeType,
     'Accept-Ranges': 'bytes',
@@ -46,7 +49,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }):
     if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) {
       return new Response(null, { status: 416, headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` } })
     }
-    const stream = Readable.toWeb(fs.createReadStream(rec.audioPath, { start, end })) as unknown as ReadableStream
+    const stream = Readable.toWeb(fs.createReadStream(filePath, { start, end })) as unknown as ReadableStream
     return new Response(stream, {
       status: 206,
       headers: {
@@ -57,6 +60,6 @@ export async function GET(req: Request, { params }: { params: { id: string } }):
     })
   }
 
-  const stream = Readable.toWeb(fs.createReadStream(rec.audioPath)) as unknown as ReadableStream
+  const stream = Readable.toWeb(fs.createReadStream(filePath)) as unknown as ReadableStream
   return new Response(stream, { headers: { ...baseHeaders, 'Content-Length': String(size) } })
 }

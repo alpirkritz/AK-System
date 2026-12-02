@@ -226,6 +226,7 @@ export {
   omitSelfParticipants,
   ownerIdentityPrompt,
 } from './services/self-person'
+export { ensureSeekableAudio } from './services/voice-seekable'
 export { orgPromptBlock, orgLinesForPeople, buildOrgContext, importOrgChart, loadOrgChart } from './services/org-chart'
 export { formatAnalysisMessage } from './services/analysis-message'
 export { notifyAnalysisOnWhatsApp } from './services/analysis-whatsapp'
