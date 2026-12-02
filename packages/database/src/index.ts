@@ -521,10 +521,12 @@ const EMAIL_VOICE_TABLES = [
     recording_id TEXT NOT NULL REFERENCES voice_recordings(id) ON DELETE CASCADE,
     person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     matched_automatically INTEGER DEFAULT 0 NOT NULL,
-    confidence REAL
+    confidence REAL,
+    added_by_speaker INTEGER DEFAULT 0 NOT NULL
   )`,
   'ALTER TABLE voice_recording_people ADD COLUMN matched_automatically INTEGER DEFAULT 0 NOT NULL',
   'ALTER TABLE voice_recording_people ADD COLUMN confidence REAL',
+  'ALTER TABLE voice_recording_people ADD COLUMN added_by_speaker INTEGER DEFAULT 0 NOT NULL',
   'CREATE INDEX IF NOT EXISTS idx_voice_recording_people_recording_id ON voice_recording_people(recording_id)',
   'CREATE INDEX IF NOT EXISTS idx_voice_recording_people_person_id ON voice_recording_people(person_id)',
   'CREATE UNIQUE INDEX IF NOT EXISTS uq_voice_recording_people_pair ON voice_recording_people(recording_id, person_id)',

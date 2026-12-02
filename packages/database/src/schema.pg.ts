@@ -1708,6 +1708,8 @@ export const voiceRecordingPeople = pgTable('voice_recording_people', {
   matchedAutomatically: boolean('matched_automatically').notNull().default(false),
   /** Cosine-similarity score (0-1) that produced the automatic match; null for manual tags */
   confidence: real('confidence'),
+  /** True when the link was created by naming a speaker (not chosen before upload) — a later correction may remove it */
+  addedBySpeaker: boolean('added_by_speaker').notNull().default(false),
 }, (table) => ({
   recordingIdIdx: index('idx_voice_recording_people_recording_id').on(table.recordingId),
   personIdIdx: index('idx_voice_recording_people_person_id').on(table.personId),

@@ -29,7 +29,7 @@ import {
 } from '@ak-system/database'
 import { analyzeTranscript, type AnalysisResult, type AnalyzeTranscriptOptions } from './meeting-analysis'
 import { omitSelfParticipants, ownerIdentityPrompt } from './self-person'
-import { proposeCommitmentsFromAnalysis } from './commitments'
+import { proposeCommitmentsFromAnalysis, reconcileAcceptedVoiceCommitments } from './commitments'
 import {
   attributeSpeakersFromCandidates,
   attributedTranscript,
@@ -1048,15 +1048,16 @@ export async function refreshVoiceAnalysisAfterSpeakerResolution(
   if (!rec?.analysisId || !rec.meetingId || !rec.transcriptText) return false
 
   const attributed = await attributedTranscript(db, recordingId, rec.transcriptText)
-  if (!options.force) {
-    if (options.requireAllResolved !== false && !attributed.allResolved) return false
-    if (attributed.text === rec.transcriptText) return false
-  }
-
   const [analysis] = await db
-    .select({ id: meetingAnalyses.id })
+    .select({ id: meetingAnalyses.id, transcriptText: meetingAnalyses.transcriptText })
     .from(meetingAnalyses)
     .where(eq(meetingAnalyses.id, rec.analysisId))
+  if (!options.force) {
+    if (options.requireAllResolved !== false && !attributed.allResolved) return false
+    // The baseline is what the analysis was last written from, so a correction back to "unknown"
+    // (text equal to the raw transcript) still refreshes it.
+    if (attributed.text === (analysis?.transcriptText ?? rec.transcriptText)) return false
+  }
   const [meeting] = await db
     .select({ title: meetings.title, date: meetings.date })
     .from(meetings)
@@ -1130,6 +1131,8 @@ export async function refreshVoiceAnalysisAfterSpeakerResolution(
       ),
     )
   await proposeCommitmentsFromAnalysis(db, rec.analysisId, 'voice')
+  // Already-accepted commitments keep their task and status but follow the corrected people.
+  await reconcileAcceptedVoiceCommitments(db, rec.meetingId, rec.analysisId)
   return true
 }
 
@@ -1412,6 +1415,7 @@ async function summarize(db: Db, rows: VoiceRecording[]): Promise<VoiceRecording
   return rows.map((r) => ({
     id: r.id,
     createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
     duration: r.duration,
     status: r.status,
     error: r.error,

@@ -274,3 +274,64 @@ export async function prepCommitmentLines(db: Db, personId: string, personName: 
     `${personName} · התחייבות פתוחה (${sourceLabel(c.source)}): ${c.owner === 'me' ? 'אני' : personName} – ${c.content}`,
   )
 }
+
+function contentTokens(text: string): Set<string> {
+  return new Set(text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter((t) => t.length > 1))
+}
+
+function overlap(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0
+  let shared = 0
+  for (const t of a) if (b.has(t)) shared++
+  return shared / (a.size + b.size - shared)
+}
+
+/**
+ * After a voice analysis is re-run (speakers re-identified), each commitment the owner already
+ * accepted is matched to the freshly proposed item that says the same thing. The accepted row keeps
+ * its status and task but takes the new person / owner / wording, and the duplicate proposal is
+ * dropped — so "who owes whom" follows the corrected identification instead of staying on the
+ * wrong person. A commitment with an opened task is never changed, and accepted rows with no matching
+ * item are left alone (history).
+ */
+export async function reconcileAcceptedVoiceCommitments(db: Db, meetingId: string, analysisId: string): Promise<number> {
+  const rows = await db
+    .select()
+    .from(commitments)
+    .where(and(eq(commitments.source, 'voice'), eq(commitments.sourceId, meetingId)))
+  const accepted = rows.filter((r) => r.status === 'accepted')
+  const proposed = rows.filter((r) => r.status === 'proposed')
+  let moved = 0
+  const taken = new Set<string>()
+  for (const acc of accepted) {
+    const accTokens = contentTokens(acc.content)
+    let best: (typeof proposed)[number] | null = null
+    let bestScore = 0.6
+    for (const p of proposed) {
+      if (taken.has(p.id)) continue
+      const score = overlap(accTokens, contentTokens(p.content))
+      if (score >= bestScore) {
+        best = p
+        bestScore = score
+      }
+    }
+    if (!best) continue
+    taken.add(best.id)
+    // An action item (task) was already opened from it: never change who it belongs to. The new
+    // proposal is dropped only when it says the same thing about the same person.
+    if (acc.taskId) {
+      if (best.personId === acc.personId && best.owner === acc.owner) await db.delete(commitments).where(eq(commitments.id, best.id))
+      continue
+    }
+    if (best.personId !== acc.personId || best.owner !== acc.owner || best.content !== acc.content) {
+      await db
+        .update(commitments)
+        .set({ personId: best.personId, owner: best.owner, content: best.content, dueInferred: best.dueInferred ?? acc.dueInferred, updatedAt: new Date().toISOString() })
+        .where(eq(commitments.id, acc.id))
+      moved++
+    }
+    await db.delete(commitments).where(eq(commitments.id, best.id))
+  }
+  await linkAnalysisItems(db, analysisId)
+  return moved
+}

@@ -16,6 +16,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import {
   people,
   voicePrints,
+  meetingPeople,
   voiceRecordingPeople,
   voiceRecordings,
   voiceSpeakerIdentities,
@@ -452,6 +453,34 @@ export async function attributedTranscript(
   return { text, allResolved }
 }
 
+
+/**
+ * A correction ("דובר 2 is not A, it is B") must not leave A in the conversation: the people of a
+ * recording feed the analysis, the meeting's attendees and who owes whom. A is removed only when
+ * no other speaker is still A, the link was created by naming a speaker (never someone chosen
+ * before upload, never the owner), so a deliberate choice is never undone silently.
+ */
+async function dropPersonIfNoLongerSpeaking(db: Db, recordingId: string, personId: string): Promise<void> {
+  if (personId === (await selfPersonId(db))) return
+  const stillUsed = await db
+    .select({ label: voiceSpeakerIdentities.speakerLabel })
+    .from(voiceSpeakerIdentities)
+    .where(and(eq(voiceSpeakerIdentities.recordingId, recordingId), eq(voiceSpeakerIdentities.personId, personId)))
+  if (stillUsed.length > 0) return
+  const [link] = await db
+    .select({ addedBySpeaker: voiceRecordingPeople.addedBySpeaker })
+    .from(voiceRecordingPeople)
+    .where(and(eq(voiceRecordingPeople.recordingId, recordingId), eq(voiceRecordingPeople.personId, personId)))
+  if (!link?.addedBySpeaker) return
+  await db
+    .delete(voiceRecordingPeople)
+    .where(and(eq(voiceRecordingPeople.recordingId, recordingId), eq(voiceRecordingPeople.personId, personId)))
+  const [rec] = await db.select({ meetingId: voiceRecordings.meetingId }).from(voiceRecordings).where(eq(voiceRecordings.id, recordingId))
+  if (rec?.meetingId) {
+    await db.delete(meetingPeople).where(and(eq(meetingPeople.meetingId, rec.meetingId), eq(meetingPeople.personId, personId)))
+  }
+}
+
 /**
  * Records the user's answer for one speaker. A chosen person is also tagged on the recording
  * itself, so the recording ends up linked to everyone the user recognised.
@@ -464,14 +493,19 @@ export async function identifySpeaker(
     ? (await db.select({ id: people.id }).from(people).where(eq(people.id, input.personId)))[0]?.id ?? null
     : null
   const state = personId ? 'identified' : 'skipped'
+  const [previous] = await db
+    .select({ personId: voiceSpeakerIdentities.personId })
+    .from(voiceSpeakerIdentities)
+    .where(and(eq(voiceSpeakerIdentities.recordingId, input.recordingId), eq(voiceSpeakerIdentities.speakerLabel, input.speakerLabel)))
   await upsertSpeakerIdentity(db, input.recordingId, input.speakerLabel, personId, state)
   if (personId) {
     const [already] = await db
       .select({ personId: voiceRecordingPeople.personId })
       .from(voiceRecordingPeople)
       .where(and(eq(voiceRecordingPeople.recordingId, input.recordingId), eq(voiceRecordingPeople.personId, personId)))
-    if (!already) await db.insert(voiceRecordingPeople).values({ recordingId: input.recordingId, personId })
+    if (!already) await db.insert(voiceRecordingPeople).values({ recordingId: input.recordingId, personId, addedBySpeaker: true })
   }
+  if (previous?.personId && previous.personId !== personId) await dropPersonIfNoLongerSpeaking(db, input.recordingId, previous.personId)
   return { state }
 }
 
