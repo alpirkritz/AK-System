@@ -28,7 +28,8 @@ import {
   type getDb,
 } from '@ak-system/database'
 import { analyzeTranscript, type AnalysisResult, type AnalyzeTranscriptOptions } from './meeting-analysis'
-import { omitSelfParticipants, ownerIdentityPrompt } from './self-person'
+import { isSelfPersonName, omitSelfParticipants, ownerIdentityPrompt } from './self-person'
+import { orgLinesForPeople } from './org-chart'
 import { proposeCommitmentsFromAnalysis, reconcileAcceptedVoiceCommitments } from './commitments'
 import {
   attributeSpeakersFromCandidates,
@@ -356,10 +357,24 @@ export interface TranscriptResult {
   segments: TranscriptSegment[]
 }
 
-export type VoiceTranscriber = (audio: Buffer, mimeType: string) => Promise<string | TranscriptResult>
+/**
+ * What is known about a recording before it is transcribed (docs/specs/voice-speaker-context-before-transcription.md).
+ * Gives the model names and a *minimum* speaker count so it stops merging different voices.
+ */
+export interface TranscriptionContext {
+  /** People expected in the room (owner included). A floor, never a cap. */
+  expectedSpeakers?: number
+  participants?: { name: string; role?: string | null; company?: string | null }[]
+  /** One line per attendee from the org chart (see `orgLinesForPeople`). */
+  orgLines?: string[]
+  meetingTitle?: string
+  projectName?: string
+}
+
+export type VoiceTranscriber = (audio: Buffer, mimeType: string, context?: TranscriptionContext) => Promise<string | TranscriptResult>
 export type VoiceAnalyzer = (options: AnalyzeTranscriptOptions) => Promise<AnalysisResult>
 
-const TRANSCRIBE_PROMPT = [
+const TRANSCRIBE_PROMPT_BASE = [
   ownerIdentityPrompt(),
   'Transcribe this recorded conversation verbatim, in its original language (usually Hebrew).',
   'Return ONLY a JSON array — no prose, no markdown fence. One object per speaker turn, in order:',
@@ -368,7 +383,36 @@ const TRANSCRIBE_PROMPT = [
   'Alpir Kritzler is one of the speakers. Do not write his name as the speaker label — keep דובר N.',
   '"start" and "end" are seconds from the start of the audio, as numbers.',
   '"text" is that turn verbatim, without any speaker prefix.',
-].join('\n')
+]
+
+/** The transcription prompt, with what is known about the recording added when there is anything. */
+export function buildTranscribePrompt(context?: TranscriptionContext): string {
+  const lines = [...TRANSCRIBE_PROMPT_BASE]
+  const extra: string[] = []
+  if (context?.meetingTitle) extra.push(`Meeting: ${context.meetingTitle}`)
+  if (context?.projectName) extra.push(`Project: ${context.projectName}`)
+  if (context?.participants?.length) {
+    extra.push(
+      'People expected in this recording:\n' +
+        context.participants
+          .map((p) => `- ${[p.name, p.role, p.company].filter(Boolean).join(', ')}`)
+          .join('\n'),
+    )
+  }
+  if (context?.orgLines?.length) extra.push(`Organisation context:\n${context.orgLines.map((l) => `- ${l}`).join('\n')}`)
+  if (context?.expectedSpeakers && context.expectedSpeakers >= 2) {
+    extra.push(
+      `SPEAKERS: at least ${context.expectedSpeakers} people are expected in this recording, but there may be more ` +
+        '(people who were not listed, or who joined late). Listen for every distinct voice. ' +
+        'Do not merge different voices into one label; when unsure whether two turns are the same person, use separate labels. ' +
+        'A voice that does not match the listed people gets its own new "דובר N" label. ' +
+        'You do not know which listed name belongs to which label — never write names as labels.',
+    )
+  }
+  if (extra.length) lines.push('', 'CONTEXT:', ...extra)
+  return lines.join('\n')
+}
+
 
 /** Seconds as a number, or a `hh:mm:ss.mmm` / `mm:ss` timecode, to whole milliseconds. */
 function toMs(value: unknown): number | null {
@@ -507,7 +551,7 @@ async function generateWithFallback(models: GeminiModel[], parts: Parameters<Gem
 }
 
 /** Uploads a large file to Gemini, waits for it to leave PROCESSING, transcribes by reference, and always cleans up. */
-async function transcribeViaFilesApi(key: string, models: GeminiModel[], audio: Buffer, mimeType: string): Promise<string> {
+async function transcribeViaFilesApi(key: string, models: GeminiModel[], audio: Buffer, mimeType: string, prompt: string): Promise<string> {
   const fileManager = new GoogleAIFileManager(key)
   const uploaded = await fileManager.uploadFile(audio, { mimeType, displayName: 'ak-voice-recording' })
   let file = uploaded.file
@@ -521,7 +565,7 @@ async function transcribeViaFilesApi(key: string, models: GeminiModel[], audio: 
     if (file.state !== FileState.ACTIVE) throw new Error('עיבוד ההקלטה ב-Gemini נמשך זמן רב מדי')
     return await generateWithFallback(models, [
       { fileData: { fileUri: file.uri, mimeType: file.mimeType } },
-      { text: TRANSCRIBE_PROMPT },
+      { text: prompt },
     ])
   } finally {
     await fileManager.deleteFile(file.name).catch((err) => {
@@ -530,7 +574,7 @@ async function transcribeViaFilesApi(key: string, models: GeminiModel[], audio: 
   }
 }
 
-export const transcribeWithGemini: VoiceTranscriber = async (audio, mimeType) => {
+export const transcribeWithGemini: VoiceTranscriber = async (audio, mimeType, context) => {
   const key = process.env.GEMINI_API_KEY
   if (!key) throw new Error('GEMINI_API_KEY not configured')
   const client = new GoogleGenerativeAI(key)
@@ -539,11 +583,12 @@ export const transcribeWithGemini: VoiceTranscriber = async (audio, mimeType) =>
     client.getGenerativeModel({ model, safetySettings: TRANSCRIPTION_SAFETY_SETTINGS }),
   )
 
-  if (audio.length > GEMINI_INLINE_MAX_BYTES) return transcribeViaFilesApi(key, models, audio, mimeType)
+  const prompt = buildTranscribePrompt(context)
+  if (audio.length > GEMINI_INLINE_MAX_BYTES) return transcribeViaFilesApi(key, models, audio, mimeType, prompt)
 
   return generateWithFallback(models, [
     { inlineData: { data: audio.toString('base64'), mimeType } },
-    { text: TRANSCRIBE_PROMPT },
+    { text: prompt },
   ])
 }
 
@@ -664,10 +709,15 @@ function formatClock(totalSeconds: number): string {
  * `transcribeWithGemini`'s own retries does NOT fail the whole (possibly hour-plus) recording — it
  * becomes one clearly-marked gap in an otherwise complete transcript.
  */
-async function reconcileChunk(chunk: AudioChunk, mimeType: string, registry: GlobalSpeakerRegistry): Promise<TranscriptTurn[]> {
+async function reconcileChunk(
+  chunk: AudioChunk,
+  mimeType: string,
+  registry: GlobalSpeakerRegistry,
+  context?: TranscriptionContext,
+): Promise<TranscriptTurn[]> {
   let raw: string | TranscriptResult
   try {
-    raw = await transcribeWithGemini(fs.readFileSync(chunk.path), mimeType)
+    raw = await transcribeWithGemini(fs.readFileSync(chunk.path), mimeType, context)
   } catch (err) {
     console.warn(`[voice] chunk at ${formatClock(chunk.startSeconds)} failed to transcribe, leaving a gap and continuing:`, err)
     const message = err instanceof Error ? err.message : String(err)
@@ -718,6 +768,7 @@ export async function transcribeLongRecordingWithGemini(
   mimeType: string,
   durationSeconds: number,
   onChunkDone?: () => Promise<void>,
+  context?: TranscriptionContext,
 ): Promise<TranscriptResult> {
   const ext = EXT_BY_MIME[mimeType.split(';')[0].trim().toLowerCase()] || path.extname(audioPath).replace(/^\./, '') || 'webm'
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-voice-chunk-'))
@@ -733,7 +784,7 @@ export async function transcribeLongRecordingWithGemini(
     const registry = new GlobalSpeakerRegistry()
     const allTurns: TranscriptTurn[] = []
     for (const chunk of chunks) {
-      allTurns.push(...(await reconcileChunk(chunk, mimeType, registry)))
+      allTurns.push(...(await reconcileChunk(chunk, mimeType, registry, context)))
       await onChunkDone?.()
     }
     return turnsToResult(allTurns, allTurns.map((t) => t.text).join('\n'))
@@ -783,6 +834,48 @@ async function recordingPeople(db: Db, recordingId: string) {
     .from(voiceRecordingPeople)
     .innerJoin(people, eq(people.id, voiceRecordingPeople.personId))
     .where(eq(voiceRecordingPeople.recordingId, recordingId))
+}
+
+/**
+ * Everything known about a recording before it is transcribed. Best-effort: any failure yields
+ * `undefined` and transcription runs as it did before.
+ */
+export async function buildTranscriptionContext(db: Db, rec: VoiceRecording): Promise<TranscriptionContext | undefined> {
+  try {
+    const attendees = await recordingPeople(db, rec.id)
+    const others = attendees.filter((a) => !isSelfPersonName(a.name))
+    const rows = others.length
+      ? await db
+          .select({ name: people.name, role: people.role, company: people.company })
+          .from(people)
+          .where(inArray(people.id, others.map((a) => a.id)))
+      : []
+    let projectName: string | undefined
+    let workspaceId: string | null = null
+    if (rec.projectId) {
+      const [proj] = await db.select({ name: projects.name, workspaceId: projects.workspaceId }).from(projects).where(eq(projects.id, rec.projectId))
+      projectName = proj?.name
+      workspaceId = proj?.workspaceId ?? null
+    }
+    let meetingTitle: string | undefined
+    if (rec.meetingId) {
+      const [m] = await db.select({ title: meetings.title }).from(meetings).where(eq(meetings.id, rec.meetingId))
+      if (m?.title && !m.title.startsWith(VOICE_PLACEHOLDER_TITLE)) meetingTitle = m.title
+    }
+    const orgLines = await orgLinesForPeople(db, others.map((a) => a.id), workspaceId).catch(() => [])
+    const context: TranscriptionContext = {
+      // The owner is always in the room; chosen people are the others.
+      ...(rows.length ? { expectedSpeakers: rows.length + 1 } : {}),
+      ...(rows.length ? { participants: rows } : {}),
+      ...(orgLines.length ? { orgLines } : {}),
+      ...(meetingTitle ? { meetingTitle } : {}),
+      ...(projectName ? { projectName } : {}),
+    }
+    return Object.keys(context).length ? context : undefined
+  } catch (err) {
+    console.warn('[voice] building transcription context failed, transcribing without it:', err)
+    return undefined
+  }
 }
 
 /** Replaces the stored turns for a recording, so a re-transcription never leaves stale segments. */
@@ -842,17 +935,28 @@ export async function processVoiceRecording(
     if (rec.transcriptText && !options.retranscribe) {
       transcribed = { text: rec.transcriptText, segments: [] }
     } else if (options.transcribe) {
-      transcribed = toTranscriptResult(await options.transcribe(fs.readFileSync(rec.audioPath), rec.mimeType))
+      transcribed = toTranscriptResult(
+        await options.transcribe(fs.readFileSync(rec.audioPath), rec.mimeType, await buildTranscriptionContext(db, rec)),
+      )
     } else if (rec.duration > VOICE_CHUNK_THRESHOLD_SECONDS) {
       // Long recording: split into chunks rather than one huge request (see
       // VOICE_CHUNK_THRESHOLD_SECONDS's comment and docs/specs/voice-chunked-long-transcription.md).
       // Read straight from disk per-chunk instead of loading the whole (possibly 100s of MB) file here.
       // Each chunk refreshes `updatedAt` so `voice.retry` doesn't treat a long run as stuck and start a second one.
-      transcribed = await transcribeLongRecordingWithGemini(rec.audioPath, rec.mimeType, rec.duration, async () => {
-        await db.update(voiceRecordings).set({ updatedAt: stamp() }).where(eq(voiceRecordings.id, rec.id))
-      })
+      const context = await buildTranscriptionContext(db, rec)
+      transcribed = await transcribeLongRecordingWithGemini(
+        rec.audioPath,
+        rec.mimeType,
+        rec.duration,
+        async () => {
+          await db.update(voiceRecordings).set({ updatedAt: stamp() }).where(eq(voiceRecordings.id, rec.id))
+        },
+        context,
+      )
     } else {
-      transcribed = toTranscriptResult(await transcribeWithGemini(fs.readFileSync(rec.audioPath), rec.mimeType))
+      transcribed = toTranscriptResult(
+        await transcribeWithGemini(fs.readFileSync(rec.audioPath), rec.mimeType, await buildTranscriptionContext(db, rec)),
+      )
     }
     const transcript = transcribed.text
     await db.update(voiceRecordings).set({ transcriptText: transcript, updatedAt: stamp() }).where(eq(voiceRecordings.id, rec.id))

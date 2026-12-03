@@ -233,7 +233,7 @@ function candidatesBlock(candidates: AnalysisCandidate[] | undefined): string {
   return `\n\nPEOPLE IN THIS CONVERSATION (People records chosen before the recording):\n${lines.join('\n')}\n\nNAME RULE: whenever the conversation refers to one of these people in any form — first name only, nickname, the other script (e.g. "עומרי" means "Omri Ben Simon"), or a speaker line already carrying their name — write their exact canonical "name" from this list in participants[].name / actionItems[].owner, and fill personId with their id. Put the form the conversation used in spokenAs / ownerSpokenAs when it differs. Never invent people who are not on this list. Someone who is not on the list keeps the name as spoken, with personId null.`
 }
 
-function buildAnalysisPrompt(options: AnalyzeTranscriptOptions, orgBlock = ''): string {
+export function buildAnalysisPrompt(options: AnalyzeTranscriptOptions, orgBlock = ''): string {
   const { transcriptText, meetingTitle, meetingDate, participantNames, projectName, knownPeople, candidates } = options
 
   const participantsNote = participantNames?.length
@@ -297,6 +297,8 @@ INSTRUCTIONS:
 6. ACTION ITEMS: Extract explicit commitments and next steps. Include the owner when the transcript makes it clear${candidates?.length ? ' — as the canonical name from PEOPLE IN THIS CONVERSATION when the owner is one of them' : ''}.
 
 7. OPEN QUESTION: Formulate one strategic, open-ended question for the user to reflect on.${isTaggable(transcriptText) ? BEHAVIORAL_TAGS_PROMPT : ''}
+
+SPEAKER LABELS: each distinct "דובר N" label in the transcript is a different person. Never write "same speaker", "אותו הדובר" or "אותו דובר" to equate labels, and do not collapse several labels into one person. When you cannot tell who said or owns something, say "לא ודאי" instead of guessing or merging.
 
 QUALITY STANDARDS:
 - Be specific and evidence-based (not vague or generic)
