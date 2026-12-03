@@ -3,6 +3,16 @@ export type NotificationBlock =
   | { kind: 'bullet'; text: string }
   | { kind: 'numbered'; marker: string; text: string }
   | { kind: 'paragraph'; text: string }
+  | { kind: 'env'; label: string; color: string }
+
+/** Release environment circles (see `releaseEnv` in the release-notes service) and their badge colors. */
+export const ENV_COLORS: Record<string, string> = { '🔴': '#ef4444', '🟡': '#f59e0b', '🟢': '#22c55e', '⚪': '#94a3b8' }
+
+/** `🔴 PROD · Release notes — …` → the environment badge and the rest of the title; null for other titles. */
+export function parseEnvTitle(title: string): { label: string; color: string; rest: string } | null {
+  const m = /^(🔴|🟡|🟢|⚪) (\S+) · (.+)$/u.exec(title)
+  return m ? { label: m[2]!, color: ENV_COLORS[m[1]!]!, rest: m[3]! } : null
+}
 
 /** Drop inline emphasis markers; the renderer conveys emphasis with styling. */
 function stripInline(text: string): string {
@@ -21,6 +31,12 @@ export function parseNotificationBody(body: string): NotificationBlock[] {
   for (const raw of body.split('\n')) {
     const line = raw.trim()
     if (!line) continue
+
+    const env = /^(🔴|🟡|🟢|⚪) \*סביבה: (.+)\* (?:🔴|🟡|🟢|⚪)$/u.exec(line)
+    if (env) {
+      blocks.push({ kind: 'env', label: env[2]!, color: ENV_COLORS[env[1]!]! })
+      continue
+    }
 
     const heading = /^(#{1,6})\s+(.*)$/.exec(line)
     if (heading) {

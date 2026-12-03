@@ -3,6 +3,7 @@ import { getDb, notionReleaseSeen } from '@ak-system/database'
 import { eq } from 'drizzle-orm'
 import {
   composeReleaseMessage,
+  releaseEnv,
   renderBlocks,
   runReleaseNotesListener,
   RELEASE_NOTES_MAX_ATTEMPTS,
@@ -58,6 +59,26 @@ describe('notion release notes listener', () => {
     expect(msg).toContain('Run: https://github.com/x/y/actions/runs/1')
     expect(msg).toContain('• תיקון')
     expect(msg).toContain('https://notion.so/p1')
+  })
+
+  it('highlights the environment right under the title, colored by where it shipped', () => {
+    const withEnv = (env: string): ReleasePage => {
+      const p = page('e1', 'Deploy 7')
+      p.properties.Env = { type: 'select', select: { name: env } }
+      return p
+    }
+    const prod = composeReleaseMessage(withEnv('Prod'), '')
+    const lines = prod.split('\n')
+    expect(lines[1]).toBe('🔴 *סביבה: PROD* 🔴')
+    expect(prod).not.toContain('• Env:')
+    expect(composeReleaseMessage(withEnv('Dev'), '').split('\n')[1]).toBe('🟢 *סביבה: DEV* 🟢')
+    expect(releaseEnv(withEnv('Staging'))).toMatchObject({ label: 'STAGING', emoji: '🟡' })
+    expect(releaseEnv(withEnv('Sandbox'))).toMatchObject({ label: 'SANDBOX', emoji: '⚪' })
+  })
+
+  it('has no environment line when the Env column is empty', () => {
+    expect(releaseEnv(page('n1', 'x'))).toBeNull()
+    expect(composeReleaseMessage(page('n1', 'x'), '')).not.toContain('סביבה')
   })
 
   it('renders blocks as WhatsApp text', () => {

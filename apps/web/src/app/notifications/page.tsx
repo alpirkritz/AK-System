@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { parseNotificationBody } from '@/lib/notification-format'
+import { parseEnvTitle, parseNotificationBody } from '@/lib/notification-format'
 import { staleTrayNotificationIds } from '@/lib/notification-tray'
 import { isNavigableNotificationUrl, notificationPreview } from '@/lib/notification-url'
 import { trpc } from '@/lib/trpc'
@@ -17,6 +17,21 @@ const TYPE_ICONS: Record<string, string> = {
 }
 
 const SWIPE_THRESHOLD = 72
+
+/** Colored environment pill for release-note titles (`🔴 PROD · …`); nothing for other titles. */
+function EnvBadge({ title }: { title: string }) {
+  const env = parseEnvTitle(title)
+  if (!env) return null
+  return (
+    <span
+      className="inline-block align-middle rounded px-1.5 py-0.5 text-[11px] font-bold me-2"
+      style={{ background: `${env.color}22`, border: `1px solid ${env.color}`, color: env.color }}
+      data-testid="release-env-badge"
+    >
+      {env.label}
+    </span>
+  )
+}
 
 function formatRelative(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime()
@@ -141,7 +156,10 @@ function SwipeableRow({
             <span className="text-xl shrink-0">{TYPE_ICONS[item.type] ?? '🔔'}</span>
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-[#dde5f4] truncate">{item.title}</span>
+                <span className="font-medium text-[#dde5f4] truncate">
+                  <EnvBadge title={item.title} />
+                  {parseEnvTitle(item.title)?.rest ?? item.title}
+                </span>
                 <span className="text-[11px] text-[#647399] shrink-0">
                   {formatRelative(item.createdAt)}
                 </span>
@@ -412,7 +430,8 @@ export default function NotificationsPage() {
                 id="notification-detail-title"
                 className="text-lg font-semibold text-[#dde5f4]"
               >
-                {selected.title}
+                <EnvBadge title={selected.title} />
+                {parseEnvTitle(selected.title)?.rest ?? selected.title}
               </h2>
               <button
                 type="button"
@@ -444,6 +463,18 @@ export default function NotificationsPage() {
                       >
                         {block.text}
                       </h3>
+                    )
+                  }
+                  if (block.kind === 'env') {
+                    return (
+                      <div
+                        key={i}
+                        className="rounded-lg px-3 py-2 font-bold text-base"
+                        style={{ background: `${block.color}22`, border: `1px solid ${block.color}`, color: block.color }}
+                        data-testid="release-env-banner"
+                      >
+                        סביבה: {block.label}
+                      </div>
                     )
                   }
                   if (block.kind === 'bullet') {

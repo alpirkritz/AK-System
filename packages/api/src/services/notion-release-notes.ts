@@ -49,6 +49,8 @@ export interface ReleaseNotesDeps {
 export interface ReleaseAnnouncement {
   pageId: string
   title: string
+  /** Release environment (Env column), for the in-app title and badge. */
+  env?: ReleaseEnv | null
   message: string
   status: 'sent' | 'drafted' | 'pending' | 'failed'
   error?: string
@@ -114,7 +116,28 @@ export function pageTitle(page: ReleasePage): string {
   return (titleProp ? propertyText(titleProp) : '') || 'ללא כותרת'
 }
 
-const KNOWN_PROPS = new Set(['name', 'date', 'services', 'schema changes', 'commit', 'run'])
+const KNOWN_PROPS = new Set(['name', 'date', 'env', 'services', 'schema changes', 'commit', 'run'])
+
+export interface ReleaseEnv {
+  /** Upper-case label shown to people, e.g. `PROD`. */
+  label: string
+  /** Colored circle: WhatsApp cannot color text, so the circle carries the color. */
+  emoji: string
+  /** Same color for the in-app badge. */
+  color: string
+}
+
+/** Where the release landed, from the page's `Env` property; null when the column is empty or missing. */
+export function releaseEnv(page: ReleasePage): ReleaseEnv | null {
+  const prop = findProp(page.properties, 'Env')
+  const raw = prop ? propertyText(prop).trim() : ''
+  if (!raw) return null
+  const key = raw.toLowerCase()
+  if (/^(prod|production|prd|live)$/.test(key)) return { label: 'PROD', emoji: '🔴', color: '#ef4444' }
+  if (/^(stage|staging|stg|qa|uat|test|preprod|pre-prod)$/.test(key)) return { label: raw.toUpperCase(), emoji: '🟡', color: '#f59e0b' }
+  if (/^(dev|develop|development|local)$/.test(key)) return { label: 'DEV', emoji: '🟢', color: '#22c55e' }
+  return { label: raw.toUpperCase(), emoji: '⚪', color: '#94a3b8' }
+}
 
 /**
  * Builds the WhatsApp message. Known fields get fixed labels/order; any other
@@ -123,6 +146,8 @@ const KNOWN_PROPS = new Set(['name', 'date', 'services', 'schema changes', 'comm
 export function composeReleaseMessage(page: ReleasePage, body: string): string {
   const lines: string[] = [`*🚀 Release notes — ${pageTitle(page)}*`]
   const props = page.properties
+  const env = releaseEnv(page)
+  if (env) lines.push(`${env.emoji} *סביבה: ${env.label}* ${env.emoji}`)
 
   const date = findProp(props, 'Date')
   const dateText = date ? propertyText(date) : ''
@@ -357,7 +382,7 @@ export async function runReleaseNotesListener(deps: ReleaseNotesDeps): Promise<R
         // Don't announce a half-rendered note; retry on the next pass.
         const error = err instanceof Error ? err.message : 'body fetch failed'
         await upsert(db, page.id, { status: 'pending', title, lastError: error, attempts: (existing?.attempts ?? 0) + 1 }, nowIso, !!existing)
-        announcements.push({ pageId: page.id, title, message: '', status: 'pending', error })
+        announcements.push({ pageId: page.id, title, env: releaseEnv(page), message: '', status: 'pending', error })
         continue
       }
       message = composeReleaseMessage(page, body)
@@ -366,7 +391,7 @@ export async function runReleaseNotesListener(deps: ReleaseNotesDeps): Promise<R
     // Draft mode: WhatsApp channel off → in-app only, never retried/re-sent later.
     if (!channels.whatsapp) {
       await upsert(db, page.id, { status: 'drafted', title, message, lastError: null }, nowIso, !!existing)
-      announcements.push({ pageId: page.id, title, message, status: 'drafted' })
+      announcements.push({ pageId: page.id, title, env: releaseEnv(page), message, status: 'drafted' })
       continue
     }
 
@@ -374,12 +399,12 @@ export async function runReleaseNotesListener(deps: ReleaseNotesDeps): Promise<R
     const res = await deps.send(message)
     if (res.ok) {
       await upsert(db, page.id, { status: 'sent', title, message, attempts, lastError: null, sentAt: nowIso }, nowIso, !!existing)
-      announcements.push({ pageId: page.id, title, message, status: 'sent' })
+      announcements.push({ pageId: page.id, title, env: releaseEnv(page), message, status: 'sent' })
     } else {
       const failed = attempts >= RELEASE_NOTES_MAX_ATTEMPTS
       const status = failed ? 'failed' : 'pending'
       await upsert(db, page.id, { status, title, message, attempts, lastError: res.error ?? 'send failed' }, nowIso, !!existing)
-      announcements.push({ pageId: page.id, title, message, status, error: res.error })
+      announcements.push({ pageId: page.id, title, env: releaseEnv(page), message, status, error: res.error })
     }
   }
 

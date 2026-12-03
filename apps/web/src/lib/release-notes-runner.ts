@@ -48,7 +48,7 @@ export async function runReleaseNotesAgent(opts?: { force?: boolean }): Promise<
           : `⚠️ לא נשלח אחרי ניסיונות חוזרים (${a.error ?? 'שגיאה'})`
     if (a.status === 'failed') failures.push(`${a.title}: ${a.error ?? 'failed'}`)
     await pushAssistantMessage(`${a.message}\n\n---\n${note}`, 'cron', {
-      title: `Release notes — ${a.title}`,
+      title: `${a.env ? `${a.env.emoji} ${a.env.label} · ` : ''}Release notes — ${a.title}`,
       url: '/notifications',
       typeId: RELEASE_NOTES_NOTIFICATION_TYPE_ID,
       // Group delivery already happened (or was skipped) above; never fall back to self-chat.
