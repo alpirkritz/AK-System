@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { trpc } from '@/lib/trpc'
 import { PRIORITY_COLORS, PRIORITY_LABELS, STATUS_LABELS } from '@ak-system/types'
 import { StatusPill } from '@/components/StatusPill'
+import { TaskOriginChip, type TaskOriginView } from '@/components/TaskOriginChip'
 import { WorldBadge, UnassignedHeading } from '@/components/WorldBadge'
 import { FilteredWorldChip } from '@/components/WorldSwitcher'
 import { splitByWorld, useWorldFilter } from '@/lib/world-filter'
@@ -436,10 +437,19 @@ function TasksPageContent() {
                           {formatDueLabel(t) && (
                             <span className="text-[11px] text-[#647399] whitespace-nowrap"> · {formatDueLabel(t)}</span>
                           )}
+                          {(t as { lastUpdate?: { body: string } | null }).lastUpdate && (
+                            <div className="mt-0.5 text-[12px] text-[#7a89ab] break-words" dir="auto" data-testid="task-last-update">
+                              ↳ {(t as { lastUpdate?: { body: string } | null }).lastUpdate!.body}
+                            </div>
+                          )}
                         </div>
                         <div className="task-row__meta">
                           <StatusPill status={(t as { status?: string | null }).status} />
-                          <WorldBadge workspaceId={(t as { workspaceId?: string | null }).workspaceId} />
+                          <WorldBadge
+                            workspaceId={(t as { workspaceId?: string | null }).workspaceId}
+                            subWorldId={(t as { subWorldId?: string | null }).subWorldId}
+                          />
+                          <TaskOriginChip origin={(t as { origin?: TaskOriginView }).origin} />
                           {t.projectId && getProject(t.projectId) && (
                             <Link href={`/projects/${t.projectId}`} className="no-underline">
                               <span className="pill cursor-pointer text-[11px]">📁 {getProject(t.projectId)?.name}</span>

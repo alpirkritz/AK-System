@@ -13,7 +13,7 @@ import {
   workspaceNotionDatabases,
   workspaces,
 } from '@ak-system/database'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm'
 import { moveEntityMemoryLinks } from './memory-relevance'
 
 type Db = ReturnType<typeof getDb>
@@ -91,6 +91,7 @@ export async function mergeWorkspaces(db: Db, fromId: string, intoId: string): P
   const counts = await mergePreview(db, fromId, intoId)
   const now = new Date().toISOString()
   await db.update(tasks).set({ workspaceId: intoId, updatedAt: now }).where(eq(tasks.workspaceId, fromId))
+  await db.update(tasks).set({ subWorldId: intoId, updatedAt: now }).where(eq(tasks.subWorldId, fromId))
   await db.update(projects).set({ workspaceId: intoId, updatedAt: now }).where(eq(projects.workspaceId, fromId))
   await db.update(meetings).set({ workspaceId: intoId, workspaceSource: 'manual', updatedAt: now }).where(eq(meetings.workspaceId, fromId))
   await db.update(meetingSeries).set({ workspaceId: intoId, updatedAt: now }).where(eq(meetingSeries.workspaceId, fromId))
@@ -163,4 +164,104 @@ export function inMeetingWorld(
   if (!meetingWorld) return true
   if (itemWorld) return itemWorld === meetingWorld
   return explicitlyLinked
+}
+
+
+// ─── Membership vs. Notion destination (spec: world-membership-vs-notion-target) ──────────
+
+export interface DestinationInfo {
+  id: string
+  name: string
+  /** True when this destination is the world itself rather than one of its sub-worlds. */
+  isWorld: boolean
+  pushDefault: boolean
+  databases: Array<{ id: string; notionDatabaseId: string; notionDatabaseName: string | null }>
+}
+
+/**
+ * Where a task filed under this world can be synced to: the world itself when it holds Notion
+ * databases directly, plus each sub-world that does. Sub-worlds without databases are still
+ * offered as tags by the UI but are not destinations.
+ */
+export async function destinationsForWorld(db: Db, worldId: string): Promise<DestinationInfo[]> {
+  const rows = await db.select().from(workspaces).where(inArray(workspaces.id, await expandWorkspaceFilter(db, worldId)))
+  const links = await db
+    .select()
+    .from(workspaceNotionDatabases)
+    .where(inArray(workspaceNotionDatabases.workspaceId, rows.map((r) => r.id)))
+  const out: DestinationInfo[] = []
+  for (const r of rows.sort((a, b) => (a.id === worldId ? -1 : b.id === worldId ? 1 : a.name.localeCompare(b.name)))) {
+    const databases = links
+      .filter((l) => l.workspaceId === r.id)
+      .map((l) => ({ id: l.id, notionDatabaseId: l.notionDatabaseId, notionDatabaseName: l.notionDatabaseName }))
+    if (databases.length === 0) continue
+    out.push({ id: r.id, name: r.name, isWorld: r.id === worldId, pushDefault: Boolean(r.pushDefault), databases })
+  }
+  return out
+}
+
+/** At most one default destination per world: turning one on turns the others off. */
+export async function setPushDefault(db: Db, workspaceId: string, value: boolean): Promise<void> {
+  const [row] = await db.select().from(workspaces).where(eq(workspaces.id, workspaceId))
+  if (!row) throw new Error('סביבת העבודה לא נמצאה')
+  const now = new Date().toISOString()
+  if (value) {
+    const linked = await db
+      .select({ id: workspaceNotionDatabases.id })
+      .from(workspaceNotionDatabases)
+      .where(eq(workspaceNotionDatabases.workspaceId, workspaceId))
+      .limit(1)
+    if (linked.length === 0) throw new Error('אין ל-' + row.name + ' בסיס נתונים מקושר ב-Notion')
+    const family = await expandWorkspaceFilter(db, row.parentId ?? row.id)
+    await db
+      .update(workspaces)
+      .set({ pushDefault: false, updatedAt: now })
+      .where(and(inArray(workspaces.id, family), ne(workspaces.id, workspaceId)))
+  }
+  await db.update(workspaces).set({ pushDefault: value, updatedAt: now }).where(eq(workspaces.id, workspaceId))
+}
+
+export interface NormalizeCounts {
+  tasks: number
+  projects: number
+  meetings: number
+  series: number
+}
+
+/**
+ * Items filed directly under a sub-world instead of its world. Normalizing lifts them to the
+ * world and, for tasks, keeps the old sub-world as `subWorldId` (and marks Notion-backed tasks
+ * as synced). Run by hand from settings — nothing calls this on deploy.
+ */
+export async function normalizeWorldPreview(db: Db, worldId: string): Promise<NormalizeCounts> {
+  const subs = (await expandWorkspaceFilter(db, worldId)).filter((id) => id !== worldId)
+  if (subs.length === 0) return { tasks: 0, projects: 0, meetings: 0, series: 0 }
+  const [t, p, m, s] = await Promise.all([
+    db.select({ id: tasks.id }).from(tasks).where(inArray(tasks.workspaceId, subs)),
+    db.select({ id: projects.id }).from(projects).where(inArray(projects.workspaceId, subs)),
+    db.select({ id: meetings.id }).from(meetings).where(inArray(meetings.workspaceId, subs)),
+    db.select({ id: meetingSeries.id }).from(meetingSeries).where(inArray(meetingSeries.workspaceId, subs)),
+  ])
+  return { tasks: t.length, projects: p.length, meetings: m.length, series: s.length }
+}
+
+export async function normalizeWorld(db: Db, worldId: string): Promise<NormalizeCounts> {
+  const counts = await normalizeWorldPreview(db, worldId)
+  const subs = (await expandWorkspaceFilter(db, worldId)).filter((id) => id !== worldId)
+  const now = new Date().toISOString()
+  for (const sub of subs) {
+    await db
+      .update(tasks)
+      .set({ workspaceId: worldId, subWorldId: sub, updatedAt: now })
+      .where(eq(tasks.workspaceId, sub))
+    await db.update(projects).set({ workspaceId: worldId, updatedAt: now }).where(eq(projects.workspaceId, sub))
+    await db.update(meetings).set({ workspaceId: worldId, updatedAt: now }).where(eq(meetings.workspaceId, sub))
+    await db.update(meetingSeries).set({ workspaceId: worldId, updatedAt: now }).where(eq(meetingSeries.workspaceId, sub))
+  }
+  // Tasks that already live in a Notion page are synced by definition.
+  await db
+    .update(tasks)
+    .set({ syncToNotion: true })
+    .where(and(eq(tasks.workspaceId, worldId), isNotNull(tasks.notionPageId)))
+  return counts
 }

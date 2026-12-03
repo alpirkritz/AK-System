@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { trpc } from '@/lib/trpc'
 import { PRIORITY_COLORS, PRIORITY_LABELS } from '@ak-system/types'
 import { WorkspacePicker } from '@/components/WorkspacePicker'
+import { TaskSyncControls } from '@/components/TaskSyncControls'
 
 const STORAGE_KEY = 'ak.quickAdd.workspaceId'
 const PERSONAL_WORKSPACE_ID = 'ws_personal'
@@ -26,6 +27,8 @@ export function QuickAddTaskModal({
 
   const [title, setTitle] = useState('')
   const [workspaceId, setWorkspaceId] = useState('')
+  const [subWorldId, setSubWorldId] = useState('')
+  const [syncToNotion, setSyncToNotion] = useState(false)
   const [dueDate, setDueDate] = useState('')
   const [priority, setPriority] = useState<Priority>('medium')
   const [showMore, setShowMore] = useState(false)
@@ -33,8 +36,6 @@ export function QuickAddTaskModal({
   const modalRef = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLInputElement>(null)
 
-  const selectedWorkspace = workspaces.find((w) => w.id === workspaceId)
-  const hasNotionLink = (selectedWorkspace?.notionDatabases?.length ?? 0) > 0
 
   const utils = trpc.useUtils()
   const create = trpc.tasks.create.useMutation({
@@ -56,6 +57,8 @@ export function QuickAddTaskModal({
     setError(null)
     const stored = window.localStorage.getItem(STORAGE_KEY)
     setWorkspaceId(stored ?? PERSONAL_WORKSPACE_ID)
+    setSubWorldId('')
+    setSyncToNotion(false)
   }, [open])
 
   // The remembered workspace may have been deleted or renamed away; fall back to personal.
@@ -102,6 +105,8 @@ export function QuickAddTaskModal({
     create.mutate({
       title: trimmed,
       workspaceId: workspaceId || null,
+      subWorldId: subWorldId || null,
+      syncToNotion,
       dueDate: dueDate || null,
       priority,
     })
@@ -149,14 +154,20 @@ export function QuickAddTaskModal({
             </label>
             <WorkspacePicker
               id="quick-add-workspace"
+              worldsOnly
               value={workspaceId}
-              onChange={setWorkspaceId}
+              onChange={(id) => { setWorkspaceId(id); setSubWorldId('') }}
             />
-            {hasNotionLink && (
-              <p className="mt-2 text-xs text-[#38bdf8]">
-                המשימה תיווצר גם ב-Notion ({selectedWorkspace?.name})
-              </p>
-            )}
+            <div className="mt-2">
+              <TaskSyncControls
+                worldId={workspaceId}
+                subWorldId={subWorldId}
+                syncToNotion={syncToNotion}
+                onSubWorldChange={setSubWorldId}
+                onSyncChange={setSyncToNotion}
+                applyDefault
+              />
+            </div>
           </div>
 
           <button

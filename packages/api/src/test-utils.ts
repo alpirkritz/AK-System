@@ -13,6 +13,7 @@ import {
   meetingSeries,
   meetingTypes,
   tasks,
+  taskUpdates,
   workspaces,
   workspaceNotionDatabases,
   peopleNotionSources,
@@ -125,6 +126,7 @@ export async function resetDb() {
   await db.delete(seriesRoster)
   await db.delete(whatsappPersonLinks)
   await db.delete(duplicateReviews)
+  await db.delete(taskUpdates)
   await db.delete(tasks)
   await db.delete(meetingPreps)
   await db.delete(meetingAnalyses)

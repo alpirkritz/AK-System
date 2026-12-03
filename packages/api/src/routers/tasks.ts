@@ -1,21 +1,27 @@
 import { z } from 'zod'
 import { router, protectedProcedure } from '../trpc'
-import { tasks, meetings, taskPeople, people, TASK_STATUSES, workspaceNotionDatabases } from '@ak-system/database'
-import { eq, inArray, isNull, or } from 'drizzle-orm'
+import { tasks, meetings, taskPeople, people, taskUpdates, commitments, TASK_STATUSES, workspaceNotionDatabases, workspaces } from '@ak-system/database'
+import { eq, inArray, isNull, isNotNull, or, desc } from 'drizzle-orm'
+import { TRPCError } from '@trpc/server'
 import { expandWorkspaceFilter } from '../services/workspace-scope'
 import { assertSameWorld } from '../services/world-scope'
 import {
   syncNotionTasks,
   isNotionTasksConfigured,
-  resolveWorkspaceNotionTarget,
   type CanonicalStatus,
 } from '../services/notion-tasks-sync'
+import {
+  normalizeTaskScope,
+  destinationId,
+  pushDefaultFor,
+  pushLocalTaskToNotion,
+} from '../services/task-sync-target'
+import { resolveTaskOrigin } from '../services/task-origin'
 import {
   pushTaskStatus,
   pushTaskProperties,
   pushTaskPeople,
   pushTaskMeeting,
-  createNotionTask,
   type WriteBackResult,
   type CreateResult,
   type PeopleRelationResult,
@@ -56,6 +62,9 @@ const createInput = z.object({
   meetingId: z.string().nullable().optional(),
   projectId: z.string().nullable().optional(),
   workspaceId: z.string().nullable().optional(),
+  subWorldId: z.string().nullable().optional(),
+  /** Omitted = the destination's default (push_default); explicit false = ARO only. */
+  syncToNotion: z.boolean().optional(),
   assigneeId: z.string().nullable().optional(),
   dueDate: z.string().nullable().optional(),
   done: z.boolean().optional(),
@@ -69,6 +78,8 @@ const updateInput = z.object({
   meetingId: z.string().nullable().optional(),
   projectId: z.string().nullable().optional(),
   workspaceId: z.string().nullable().optional(),
+  subWorldId: z.string().nullable().optional(),
+  syncToNotion: z.boolean().optional(),
   assigneeId: z.string().nullable().optional(),
   dueDate: z.string().nullable().optional(),
   done: z.boolean().optional(),
@@ -78,36 +89,94 @@ const updateInput = z.object({
 
 const idInput = z.object({ id: z.string().min(1) })
 
+type Db = Parameters<typeof normalizeTaskScope>[0]
+
+/**
+ * Adds the two derived fields every task list needs — where the task came from and its newest
+ * progress update — with one query per source instead of one per task.
+ */
+async function enrichTasks(db: Db, rows: TaskRow[]) {
+  if (rows.length === 0) return []
+  const [commitmentRows, updateRows, meetingRows, workspaceRows] = await Promise.all([
+    db
+      .select({
+        taskId: commitments.taskId,
+        source: commitments.source,
+        sourceChatName: commitments.sourceChatName,
+        sourceSnippet: commitments.sourceSnippet,
+      })
+      .from(commitments)
+      .where(isNotNull(commitments.taskId)),
+    db
+      .select({ taskId: taskUpdates.taskId, body: taskUpdates.body, createdAt: taskUpdates.createdAt })
+      .from(taskUpdates)
+      .orderBy(desc(taskUpdates.createdAt)),
+    db.select({ id: meetings.id, title: meetings.title }).from(meetings),
+    db.select({ id: workspaces.id, name: workspaces.name }).from(workspaces),
+  ])
+  const commitmentByTask = new Map<string, (typeof commitmentRows)[number]>()
+  for (const c of commitmentRows) if (c.taskId && !commitmentByTask.has(c.taskId)) commitmentByTask.set(c.taskId, c)
+  const lastUpdate = new Map<string, { body: string; createdAt: string }>()
+  const updateCount = new Map<string, number>()
+  for (const u of updateRows) {
+    if (!lastUpdate.has(u.taskId)) lastUpdate.set(u.taskId, { body: u.body, createdAt: u.createdAt })
+    updateCount.set(u.taskId, (updateCount.get(u.taskId) ?? 0) + 1)
+  }
+  const meetingTitle = new Map(meetingRows.map((m) => [m.id, m.title]))
+  const workspaceName = new Map(workspaceRows.map((w) => [w.id, w.name]))
+  return rows.map((t) => ({
+    ...t,
+    origin: resolveTaskOrigin(
+      {
+        source: t.source,
+        meetingId: t.meetingId,
+        notionDb: t.notionDb,
+        subWorldName: t.subWorldId ? workspaceName.get(t.subWorldId) ?? null : null,
+      },
+      commitmentByTask.get(t.id),
+      t.meetingId ? meetingTitle.get(t.meetingId) ?? null : null,
+    ),
+    lastUpdate: lastUpdate.get(t.id) ?? null,
+    updateCount: updateCount.get(t.id) ?? 0,
+  }))
+}
+
 export const tasksRouter = router({
   list: protectedProcedure
     .input(z.object({ workspaceId: z.string().optional() }).optional())
     .query(async ({ ctx, input }) => {
+      let rows: TaskRow[]
       if (input?.workspaceId) {
         const ids = await expandWorkspaceFilter(ctx.db, input.workspaceId)
-        return ctx.db
+        rows = await ctx.db
           .select()
           .from(tasks)
-          .where(or(inArray(tasks.workspaceId, ids), isNull(tasks.workspaceId)))
+          // A sub-world filter matches the tag, since tasks now belong to the world itself.
+          .where(or(inArray(tasks.workspaceId, ids), inArray(tasks.subWorldId, ids), isNull(tasks.workspaceId)))
           .orderBy(tasks.createdAt)
+      } else {
+        rows = await ctx.db.select().from(tasks).orderBy(tasks.createdAt)
       }
-      return ctx.db.select().from(tasks).orderBy(tasks.createdAt)
+      return enrichTasks(ctx.db, rows)
     }),
 
   listByMeeting: protectedProcedure.input(z.object({ meetingId: z.string() })).query(async ({ ctx, input }) => {
-    return ctx.db.select().from(tasks).where(eq(tasks.meetingId, input.meetingId))
+    return enrichTasks(ctx.db, await ctx.db.select().from(tasks).where(eq(tasks.meetingId, input.meetingId)))
   }),
 
   listByProject: protectedProcedure.input(z.object({ projectId: z.string() })).query(async ({ ctx, input }) => {
-    return ctx.db.select().from(tasks).where(eq(tasks.projectId, input.projectId))
+    return enrichTasks(ctx.db, await ctx.db.select().from(tasks).where(eq(tasks.projectId, input.projectId)))
   }),
 
   listByWorkspace: protectedProcedure.input(z.object({ workspaceId: z.string() })).query(async ({ ctx, input }) => {
-    return ctx.db.select().from(tasks).where(eq(tasks.workspaceId, input.workspaceId))
+    const ids = await expandWorkspaceFilter(ctx.db, input.workspaceId)
+    return enrichTasks(ctx.db, await ctx.db.select().from(tasks).where(or(inArray(tasks.workspaceId, ids), inArray(tasks.subWorldId, ids))))
   }),
 
   getById: protectedProcedure.input(idInput).query(async ({ ctx, input }) => {
     const [row] = await ctx.db.select().from(tasks).where(eq(tasks.id, input.id))
-    return row ?? null
+    if (!row) return null
+    return (await enrichTasks(ctx.db, [row]))[0] ?? null
   }),
 
   create: protectedProcedure.input(createInput).mutation(async ({ ctx, input }) => {
@@ -126,12 +195,14 @@ export const tasksRouter = router({
     // `null` is the user picking "ללא אחראי" and is left alone.
     const assigneeId =
       input.assigneeId === undefined ? (await ensureSelfPerson(ctx.db)).id : input.assigneeId
+    const scope = await normalizeTaskScope(ctx.db, { workspaceId: input.workspaceId, subWorldId: input.subWorldId })
     await ctx.db.insert(tasks).values({
       id,
       title: input.title,
       meetingId: input.meetingId ?? null,
       projectId,
-      workspaceId: input.workspaceId ?? null,
+      workspaceId: scope.workspaceId,
+      subWorldId: scope.subWorldId,
       assigneeId,
       dueDate: input.dueDate ?? null,
       done: doneFromStatus(status),
@@ -142,75 +213,16 @@ export const tasksRouter = router({
     })
     let [row] = await ctx.db.select().from(tasks).where(eq(tasks.id, id))
 
-    // Best-effort: push into the workspace's linked Notion database, if any. The local row
-    // above is already committed and is never rolled back — a failed push just leaves the
-    // task as an ordinary manual task, exactly as if no workspace link existed.
+    // Best-effort push into the Notion database of the task's sub-world (else its world). Only when
+    // the sync switch is on — an omitted switch means "the destination's default". The local row is
+    // already committed and never rolled back: a failed push leaves an ordinary local task.
     let notionSync: CreateResult | null = null
-    if (input.workspaceId) {
-      const target = await resolveWorkspaceNotionTarget(input.workspaceId)
-      if (target) {
-        // The assignee is what keeps the page visible in Notion's filtered views and stops the
-        // next pull-sync from pruning it, so it travels with the page from the start.
-        let assignee: { name: string; email: string | null } | null = null
-        if (assigneeId) {
-          const [person] = await ctx.db
-            .select({ name: people.name, email: people.email })
-            .from(people)
-            .where(eq(people.id, assigneeId))
-          if (person) assignee = { name: person.name, email: person.email }
-        }
-        notionSync = await createNotionTask({
-          target,
-          title: input.title,
-          dueDate: input.dueDate ?? null,
-          status: status as CanonicalStatus,
-          priority: input.priority ?? 'medium',
-          assignee,
-        })
-        if (notionSync.ok) {
-          await ctx.db
-            .update(tasks)
-            .set({
-              source: 'notion',
-              notionPageId: notionSync.pageId,
-              notionAccount: notionSync.accountLabel,
-              notionDb: notionSync.name,
-              notionStatusRaw: notionSync.label,
-            })
-            .where(eq(tasks.id, id))
-          ;[row] = await ctx.db.select().from(tasks).where(eq(tasks.id, id))
-          
-          // If task was created with a meetingId, write the Meeting relation
-          if (input.meetingId && row) {
-            const [meeting] = await ctx.db
-              .select({ notionPageId: meetings.notionPageId })
-              .from(meetings)
-              .where(eq(meetings.id, input.meetingId))
-            const meetingNotionPageId = meeting?.notionPageId ?? null
-            
-            if (meetingNotionPageId) {
-              const meetingSync = await pushTaskMeeting({
-                notionPageId: notionSync.pageId,
-                notionAccount: notionSync.accountLabel,
-                notionDb: notionSync.name,
-                meetingNotionPageId,
-              })
-              if (!meetingSync.ok && meetingSync.reason !== 'no-meeting-relation') {
-                console.warn(`[tasks.create] Meeting writeback failed for task ${id}:`, meetingSync)
-              }
-              
-              // Also add this task to the meeting's Tasks relation
-              const meetingTasksSync = await pushMeetingTaskLinks({
-                meetingNotionPageId,
-                taskNotionPageId: notionSync.pageId,
-                action: 'add',
-              })
-              if (!meetingTasksSync.ok && meetingTasksSync.reason !== 'no-tasks-relation') {
-                console.warn(`[tasks.create] Meeting Tasks relation writeback failed:`, meetingTasksSync)
-              }
-            }
-          }
-        }
+    const destination = destinationId(scope)
+    const wantsSync = input.syncToNotion ?? (await pushDefaultFor(ctx.db, destination))
+    if (wantsSync && destination && row) {
+      notionSync = await pushLocalTaskToNotion(ctx.db, row, destination)
+      if (notionSync?.ok) {
+        ;[row] = await ctx.db.select().from(tasks).where(eq(tasks.id, id))
       }
     }
 
@@ -223,8 +235,21 @@ export const tasksRouter = router({
     // Read old row for change detection
     const [oldRow] = await ctx.db.select().from(tasks).where(eq(tasks.id, id))
     
+    // World / sub-world: re-normalize only when the caller touched either one.
+    let scopeUpdate: { workspaceId: string | null; subWorldId: string | null } | null = null
+    if (oldRow && (rest.workspaceId !== undefined || rest.subWorldId !== undefined)) {
+      // A task already living in Notion keeps its board: moving a page between databases is out of scope.
+      if (oldRow.source === 'notion' && oldRow.notionPageId && rest.subWorldId !== undefined && rest.subWorldId !== oldRow.subWorldId) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'משימה שכבר ב-Notion נשארת בלוח שלה' })
+      }
+      scopeUpdate = await normalizeTaskScope(ctx.db, {
+        workspaceId: rest.workspaceId !== undefined ? rest.workspaceId : oldRow.workspaceId,
+        // Changing the world alone drops a sub-world that no longer belongs to it.
+        subWorldId: rest.subWorldId !== undefined ? rest.subWorldId : rest.workspaceId !== undefined && rest.workspaceId !== oldRow.workspaceId ? null : oldRow.subWorldId,
+      })
+    }
     const nextProject = rest.projectId !== undefined ? rest.projectId : oldRow?.projectId
-    const nextWorkspace = rest.workspaceId !== undefined ? rest.workspaceId : oldRow?.workspaceId
+    const nextWorkspace = scopeUpdate ? scopeUpdate.workspaceId : oldRow?.workspaceId
     if (nextProject && (rest.projectId !== undefined || rest.workspaceId !== undefined)) {
       await assertSameWorld(ctx.db, { projectId: nextProject, workspaceId: nextWorkspace ?? null, taskId: nextWorkspace ? null : id }, 'המשימה')
     }
@@ -232,7 +257,10 @@ export const tasksRouter = router({
     if (rest.title !== undefined) updates.title = rest.title
     if (rest.meetingId !== undefined) updates.meetingId = rest.meetingId
     if (rest.projectId !== undefined) updates.projectId = rest.projectId
-    if (rest.workspaceId !== undefined) updates.workspaceId = rest.workspaceId
+    if (scopeUpdate) {
+      updates.workspaceId = scopeUpdate.workspaceId
+      updates.subWorldId = scopeUpdate.subWorldId
+    }
     if (rest.assigneeId !== undefined) updates.assigneeId = rest.assigneeId
     if (rest.dueDate !== undefined) updates.dueDate = rest.dueDate
     if (rest.done !== undefined) updates.done = rest.done
@@ -246,9 +274,20 @@ export const tasksRouter = router({
     const [row] = await ctx.db.select().from(tasks).where(eq(tasks.id, id))
     if (!row) return null
 
+    // Turning the sync switch on for a local task creates its Notion page.
+    let createdInNotion: CreateResult | null = null
+    if (rest.syncToNotion === true && oldRow && !oldRow.notionPageId) {
+      const dest = destinationId({ workspaceId: row.workspaceId, subWorldId: row.subWorldId })
+      if (dest) createdInNotion = await pushLocalTaskToNotion(ctx.db, row, dest)
+      if (createdInNotion?.ok) {
+        const [fresh] = await ctx.db.select().from(tasks).where(eq(tasks.id, id))
+        if (fresh) Object.assign(row, fresh)
+      }
+    }
+
     // Write back changed fields to Notion
     let notionSync: WriteBackResult | null = null
-    if (row.source === 'notion' && row.notionPageId && oldRow) {
+    if (row.source === 'notion' && row.notionPageId && oldRow && !createdInNotion?.ok) {
       const changedFields: Parameters<typeof pushTaskProperties>[0] = {
         notionPageId: row.notionPageId,
         notionAccount: row.notionAccount,
@@ -344,7 +383,45 @@ export const tasksRouter = router({
       }
     }
     
-    return { ...row, notionSync }
+    return { ...row, notionSync: createdInNotion ?? notionSync }
+  }),
+
+  listUpdates: protectedProcedure.input(z.object({ taskId: z.string().min(1) })).query(async ({ ctx, input }) => {
+    return ctx.db
+      .select()
+      .from(taskUpdates)
+      .where(eq(taskUpdates.taskId, input.taskId))
+      .orderBy(desc(taskUpdates.createdAt))
+  }),
+
+  addUpdate: protectedProcedure
+    .input(z.object({ taskId: z.string().min(1), body: z.string().trim().min(1).max(4000) }))
+    .mutation(async ({ ctx, input }) => {
+      const [task] = await ctx.db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, input.taskId))
+      if (!task) throw new TRPCError({ code: 'NOT_FOUND', message: 'המשימה לא נמצאה' })
+      const now = new Date().toISOString()
+      const id = 'tu' + Date.now() + Math.random().toString(36).slice(2, 7)
+      await ctx.db.insert(taskUpdates).values({ id, taskId: input.taskId, body: input.body, createdAt: now, updatedAt: now })
+      // A fresh update counts as activity on the task.
+      await ctx.db.update(tasks).set({ updatedAt: now }).where(eq(tasks.id, input.taskId))
+      const [row] = await ctx.db.select().from(taskUpdates).where(eq(taskUpdates.id, id))
+      return row!
+    }),
+
+  editUpdate: protectedProcedure
+    .input(z.object({ id: z.string().min(1), body: z.string().trim().min(1).max(4000) }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db
+        .update(taskUpdates)
+        .set({ body: input.body, updatedAt: new Date().toISOString() })
+        .where(eq(taskUpdates.id, input.id))
+      const [row] = await ctx.db.select().from(taskUpdates).where(eq(taskUpdates.id, input.id))
+      return row ?? null
+    }),
+
+  deleteUpdate: protectedProcedure.input(idInput).mutation(async ({ ctx, input }) => {
+    await ctx.db.delete(taskUpdates).where(eq(taskUpdates.id, input.id))
+    return { ok: true }
   }),
 
   toggleDone: protectedProcedure.input(idInput).mutation(async ({ ctx, input }) => {

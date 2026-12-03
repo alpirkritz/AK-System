@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import Link from 'next/link'
 import { trpc } from '@/lib/trpc'
+import { TaskOriginChip, type TaskOriginView } from '@/components/TaskOriginChip'
 import { WorldBadge, UnassignedHeading } from '@/components/WorldBadge'
 import { FilteredWorldChip } from '@/components/WorldSwitcher'
 import { splitByWorld, useWorldFilter } from '@/lib/world-filter'
@@ -585,7 +586,8 @@ export default function DashboardPage() {
                             >
                               {t.title}
                             </button>
-                            <WorldBadge workspaceId={t.workspaceId} />
+                            <WorldBadge workspaceId={t.workspaceId} subWorldId={(t as { subWorldId?: string | null }).subWorldId} />
+                            <TaskOriginChip origin={(t as { origin?: TaskOriginView }).origin} />
                             {formatDueLabel(t) && (
                               <span className="text-[11px] text-[#647399] shrink-0">{formatDueLabel(t)}</span>
                             )}
@@ -624,7 +626,7 @@ export default function DashboardPage() {
                               setTaskModalOpen(true)
                             }}
                           >
-                            <span className="flex-1 text-sm truncate">{t.title}</span>
+                            <span className="flex-1 text-sm break-words min-w-0">{t.title}</span>
                             <WorldBadge workspaceId={null} />
                           </button>
                         ))}

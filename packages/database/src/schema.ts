@@ -155,6 +155,8 @@ export const workspaces = sqliteTable('workspaces', {
   description: text('description'),
   /** Null = this row is a world. Set = it is a workspace inside that world. One level only. */
   parentId: text('parent_id'),
+  /** On a world or sub-world that has Notion databases: a new task tagged with it starts with "sync to Notion" on. */
+  pushDefault: integer('push_default', { mode: 'boolean' }).notNull().default(false),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({
@@ -530,7 +532,12 @@ export const tasks = sqliteTable('tasks', {
   title: text('title').notNull(),
   meetingId: text('meeting_id').references(() => meetings.id, { onDelete: 'set null' }),
   projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
+  /** The world this task belongs to (never a sub-world). */
   workspaceId: text('workspace_id').references(() => workspaces.id, { onDelete: 'set null' }),
+  /** Optional sub-world (e.g. DAZ – Management): the Notion destination bucket, kept even when the task is local-only. */
+  subWorldId: text('sub_world_id').references(() => workspaces.id, { onDelete: 'set null' }),
+  /** True when the task lives in the Notion database of its sub-world (or world). False = ARO only. */
+  syncToNotion: integer('sync_to_notion', { mode: 'boolean' }).notNull().default(false),
   assigneeId: text('assignee_id').references(() => people.id, { onDelete: 'set null' }),
   dueDate: text('due_date'),
   done: integer('done', { mode: 'boolean' }).notNull().default(false),
@@ -553,11 +560,23 @@ export const tasks = sqliteTable('tasks', {
   meetingIdIdx: index('idx_tasks_meeting_id').on(table.meetingId),
   projectIdIdx: index('idx_tasks_project_id').on(table.projectId),
   workspaceIdIdx: index('idx_tasks_workspace_id').on(table.workspaceId),
+  subWorldIdIdx: index('idx_tasks_sub_world_id').on(table.subWorldId),
   assigneeIdIdx: index('idx_tasks_assignee_id').on(table.assigneeId),
   notionPageIdIdx: index('idx_tasks_notion_page_id').on(table.notionPageId),
 }))
 
 /** Many-to-many: task can be linked to multiple people (in addition to assignee) */
+/** Append-only progress log on a task: "talked to X, he'll handle it". Local only, never pushed to Notion. */
+export const taskUpdates = sqliteTable('task_updates', {
+  id: text('id').primaryKey(),
+  taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+  body: text('body').notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => ({
+  taskIdIdx: index('idx_task_updates_task_id').on(table.taskId),
+}))
+
 export const taskPeople = sqliteTable('task_people', {
   taskId: text('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
   personId: text('person_id').notNull().references(() => people.id, { onDelete: 'cascade' }),
@@ -1644,6 +1663,7 @@ export type MeetingType = typeof meetingTypes.$inferSelect
 export type NewMeetingType = typeof meetingTypes.$inferInsert
 export type Task = typeof tasks.$inferSelect
 export type NewTask = typeof tasks.$inferInsert
+export type TaskUpdate = typeof taskUpdates.$inferSelect
 export type FinanceTrade = typeof financeTrades.$inferSelect
 export type NewFinanceTrade = typeof financeTrades.$inferInsert
 export type FinanceTransaction = typeof financeTransactions.$inferSelect

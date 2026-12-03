@@ -57,7 +57,7 @@ export default function WorkspacesSettingsPage() {
           </button>
         </div>
         <p className="text-xs text-[#5a688c] mt-1">
-          כל עולם הוא חלק מהחיים — DAZ, Dragontail, Alpir Consulting או פרטי. סביבת עבודה יושבת בתוך עולם. בסיס נתונים ב-Notion עדיין קובע מאיפה משימה הגיעה.
+          כל עולם הוא חלק מהחיים — DAZ, Dragontail, Alpir Consulting או פרטי. משימות, פרויקטים ופגישות שייכים לעולם. תת-עולם (למשל Management) הוא יעד סנכרון: בסיס נתונים ב-Notion שאליו אפשר לדחוף משימה כשמסמנים ״סנכרן ל-Notion״. מנושן אליך הכול תמיד נכנס.
         </p>
       </div>
 
@@ -99,10 +99,14 @@ export default function WorkspacesSettingsPage() {
                     ? `🔗 ${(w as { notionDatabases: unknown[] }).notionDatabases.length} מקושרים`
                     : w.notionAccountLabel
                       ? `Notion: ${w.notionAccountLabel}`
-                      : 'אין קישור Notion'}
+                      : workspaces.some((c) => c.parentId === w.id && (c as { notionDatabases?: unknown[] }).notionDatabases?.length)
+                        ? 'הסנכרון לנושן בתתי-העולמות'
+                        : 'אין קישור Notion'}
                   {' · '}
                   {taskCount(w.id)} משימות
                 </div>
+                <PushDefaultToggle workspace={w as WorkspaceRow} />
+                <NormalizeWorld worldId={w.id} worldName={w.name} />
               </div>
               <button
                 type="button"
@@ -130,7 +134,13 @@ export default function WorkspacesSettingsPage() {
                 <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: child.color ?? w.color ?? '#2dd4bf' }} />
                 <div className="flex-1 min-w-0">
                   <div className="text-sm text-[#eef3fb]">{child.name}</div>
-                  <div className="text-[11px] text-[#647399]">סביבת עבודה בתוך {w.name}</div>
+                  <div className="text-[11px] text-[#647399]">
+                    יעד סנכרון בתוך {w.name}
+                    {(child as { notionDatabases?: unknown[] }).notionDatabases?.length
+                      ? ` · 🔗 ${(child as { notionDatabases: unknown[] }).notionDatabases.length} מקושרים`
+                      : ' · אין קישור Notion'}
+                  </div>
+                  <PushDefaultToggle workspace={child as WorkspaceRow} />
                 </div>
                 <button type="button" className="icon-btn" aria-label={`ערוך את ${child.name}`} onClick={() => { setEditingId(child.id); setModalOpen(true) }}>
                   <Pencil size={16} />
@@ -234,5 +244,62 @@ function PeopleNotionSources() {
 
       <AddPeopleSourceModal open={addOpen} onClose={() => setAddOpen(false)} />
     </div>
+  )
+}
+
+type WorkspaceRow = {
+  id: string
+  name: string
+  pushDefault?: boolean | null
+  notionDatabases?: unknown[]
+}
+
+/** "New tasks start with sync on" — one per world; only offered where a Notion database is linked. */
+function PushDefaultToggle({ workspace }: { workspace: WorkspaceRow }) {
+  const utils = trpc.useUtils()
+  const update = trpc.workspaces.update.useMutation({
+    onSuccess: () => {
+      utils.workspaces.list.invalidate()
+      utils.workspaces.tree.invalidate()
+      utils.workspaces.destinationsForWorld.invalidate()
+    },
+  })
+  if (!workspace.notionDatabases?.length) return null
+  return (
+    <label className="mt-1 flex items-center gap-2 text-[11px] text-[#97a4c2] cursor-pointer">
+      <input
+        type="checkbox"
+        checked={Boolean(workspace.pushDefault)}
+        disabled={update.isPending}
+        onChange={(e) => update.mutate({ id: workspace.id, pushDefault: e.target.checked })}
+      />
+      סנכרן ל-Notion כברירת מחדל למשימות חדשות
+      {update.error && <span className="text-[#fb7185]">{update.error.message}</span>}
+    </label>
+  )
+}
+
+/**
+ * Items still filed directly under a sub-world (from before worlds and Notion targets were
+ * separated). Shown only when there are some; one button, with the counts spelled out first.
+ */
+function NormalizeWorld({ worldId, worldName }: { worldId: string; worldName: string }) {
+  const utils = trpc.useUtils()
+  const { data: counts } = trpc.workspaces.normalizePreview.useQuery({ worldId })
+  const normalize = trpc.workspaces.normalize.useMutation({
+    onSuccess: () => {
+      utils.invalidate()
+    },
+  })
+  const total = counts ? counts.tasks + counts.projects + counts.meetings + counts.series : 0
+  if (!counts || total === 0) return null
+  const confirmAndRun = () => {
+    const msg = `לשייך את הפריטים ל-${worldName}? יועברו ${counts.tasks} משימות, ${counts.projects} פרויקטים, ${counts.meetings} פגישות ו-${counts.series} סדרות. תת-העולם נשמר על המשימות כיעד סנכרון.`
+    if (window.confirm(msg)) normalize.mutate({ worldId })
+  }
+  return (
+    <button type="button" className="mt-1 text-[11px] text-[#38bdf8] hover:underline" disabled={normalize.isPending} onClick={confirmAndRun}>
+      נרמל: {total} פריטים משויכים לתת-עולם במקום לעולם
+    </button>
   )
 }

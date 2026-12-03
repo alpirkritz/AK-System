@@ -9,6 +9,9 @@ import { PersonSelect, type PersonOption } from '@/components/ui/PersonSelect'
 import type { PeopleSyncResult } from '@/lib/notion-people-sync-message'
 import type { Person } from '@ak-system/database'
 import { WorkspacePicker } from '@/components/WorkspacePicker'
+import { TaskSyncControls } from '@/components/TaskSyncControls'
+import { TaskOriginChip, type TaskOriginView } from '@/components/TaskOriginChip'
+import { TaskUpdatesLog } from '@/components/TaskUpdatesLog'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { shiftDayKey, todayKey } from '@/lib/task-due'
 
@@ -76,6 +79,8 @@ export function TaskModal({
     meetingId: meetingId ?? '',
     projectId: projectIdProp ?? '',
     workspaceId: workspaceIdProp ?? '',
+    subWorldId: '',
+    syncToNotion: false,
     assigneeId: '',
     dueDate: '',
     priority: 'medium' as 'high' | 'medium' | 'low',
@@ -119,6 +124,8 @@ export function TaskModal({
         meetingId: editingTask.meetingId ?? '',
         projectId: (editingTask as { projectId?: string | null }).projectId ?? '',
         workspaceId: (editingTask as { workspaceId?: string | null }).workspaceId ?? '',
+        subWorldId: (editingTask as { subWorldId?: string | null }).subWorldId ?? '',
+        syncToNotion: Boolean((editingTask as { syncToNotion?: boolean }).syncToNotion),
         assigneeId: editingTask.assigneeId ?? '',
         dueDate: editingTask.dueDate ?? '',
         priority: (editingTask.priority as 'high' | 'medium' | 'low') || 'medium',
@@ -131,6 +138,8 @@ export function TaskModal({
         meetingId: meetingId ?? '',
         projectId: defaultProjectId,
         workspaceId: defaultWorkspaceId,
+        subWorldId: '',
+        syncToNotion: false,
         assigneeId: initialValues?.assigneeId ?? '',
         dueDate: initialValues?.dueDate ?? todayKey(),
         priority: initialValues?.priority ?? 'medium',
@@ -199,6 +208,15 @@ export function TaskModal({
     )
   }
 
+  const isNotionTask = Boolean(
+    (editingTask as { source?: string | null; notionPageId?: string | null } | null)?.source === 'notion' &&
+      (editingTask as { notionPageId?: string | null } | null)?.notionPageId,
+  )
+  const originView = (editingTask as { origin?: TaskOriginView } | null | undefined)?.origin
+  const notionBoard = isNotionTask
+    ? workspaces.find((w) => w.id === form.subWorldId)?.name ?? (editingTask as { notionDb?: string | null } | null)?.notionDb ?? 'Notion'
+    : null
+
   const save = () => {
     const relatedIds = form.relatedPersonIds
     if (editingTaskId) {
@@ -209,6 +227,7 @@ export function TaskModal({
           meetingId: form.meetingId || null,
           projectId: form.projectId || null,
           workspaceId: form.workspaceId || null,
+          ...(isNotionTask ? {} : { subWorldId: form.subWorldId || null, syncToNotion: form.syncToNotion }),
           assigneeId: form.assigneeId || null,
           dueDate: form.dueDate || null,
           priority: form.priority,
@@ -236,6 +255,8 @@ export function TaskModal({
           meetingId: form.meetingId || null,
           projectId: form.projectId || null,
           workspaceId: form.workspaceId || null,
+          subWorldId: form.subWorldId || null,
+          syncToNotion: form.syncToNotion,
           assigneeId: form.assigneeId || null,
           dueDate: form.dueDate || null,
           priority: form.priority,
@@ -302,6 +323,15 @@ export function TaskModal({
                 {!isEdit && explanations?.title && (
                   <p className="mt-1 text-[11px] text-[#647399]">💡 {explanations.title}</p>
                 )}
+                {isEdit && originView && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[#97a4c2]" data-testid="task-origin-block">
+                    <span>מקור:</span>
+                    <TaskOriginChip origin={originView} showManual />
+                    {originView.snippet && (
+                      <span className="basis-full whitespace-pre-wrap break-words text-[#7a89ab]" dir="auto">“{originView.snippet}”</span>
+                    )}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="label">תאריך יעד</label>
@@ -340,17 +370,21 @@ export function TaskModal({
                   <label className="label" htmlFor="task-world">עולם</label>
                   <WorkspacePicker
                     id="task-world"
+                    worldsOnly
                     value={form.workspaceId}
-                    onChange={(workspaceId) => setForm((f) => ({ ...f, workspaceId }))}
+                    onChange={(workspaceId) => setForm((f) => ({ ...f, workspaceId, subWorldId: '' }))}
                   />
-                  {!isEdit && (() => {
-                    const selected = workspaces.find((w) => w.id === form.workspaceId)
-                    return selected?.hasNotionLink ? (
-                      <p className="mt-2 text-xs text-[#38bdf8]">
-                        המשימה תיווצר גם ב-Notion ({selected.name})
-                      </p>
-                    ) : null
-                  })()}
+                  <div className="mt-2">
+                    <TaskSyncControls
+                      worldId={form.workspaceId}
+                      subWorldId={form.subWorldId}
+                      syncToNotion={form.syncToNotion}
+                      onSubWorldChange={(subWorldId) => setForm((f) => ({ ...f, subWorldId }))}
+                      onSyncChange={(syncToNotion) => setForm((f) => ({ ...f, syncToNotion }))}
+                      applyDefault={!isEdit}
+                      lockedBoard={notionBoard}
+                    />
+                  </div>
                 </div>
               )}
               <div>
@@ -493,6 +527,7 @@ export function TaskModal({
                   ))}
                 </div>
               </div>
+              {isEdit && editingTaskId && <TaskUpdatesLog taskId={editingTaskId} />}
             </div>
             {(create.error || update.error || setTaskPeople.error) && (
               <p className="text-xs text-[#e57373] mt-4" role="alert" data-testid="task-modal-error">

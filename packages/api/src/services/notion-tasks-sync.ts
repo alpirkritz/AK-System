@@ -17,7 +17,7 @@
  * filters (no named date property required, since task-DB property names vary).
  */
 
-import { sameWorldOrSkip } from './world-scope'
+import { sameWorldOrSkip, loadWorldMap, worldOf } from './world-scope'
 import {
   getDb,
   people,
@@ -1141,8 +1141,14 @@ export async function syncNotionTasks(
     statusOverrides.set(r.rawLabel.trim().toLowerCase(), r.canonicalStatus as CanonicalStatus)
   }
 
+  const worldMap = await loadWorldMap(db)
+
   for (const database of taskDbs) {
-    const workspaceId = resolveWorkspaceId(workspaceLabels, database, workspaceByDbId)
+    // The database is linked to a world or a sub-world. Tasks always belong to the world;
+    // a sub-world is kept as the task's board tag and marks it as living in Notion.
+    const linkedWorkspaceId = resolveWorkspaceId(workspaceLabels, database, workspaceByDbId)
+    const workspaceId = linkedWorkspaceId ? worldOf(worldMap, linkedWorkspaceId) ?? linkedWorkspaceId : null
+    const subWorldId = linkedWorkspaceId && workspaceId && linkedWorkspaceId !== workspaceId ? linkedWorkspaceId : null
     let pages: Array<{ id: string; properties: Record<string, NotionProp> }>
     try {
       pages = await queryDatabase(database.token, database.databaseId, filter)
@@ -1299,6 +1305,8 @@ export async function syncNotionTasks(
               ...(skipped.includes('status') ? {} : { notionStatusRaw: notionStatusRaw || null }),
               notionAccount: database.accountLabel,
               notionDb: database.name,
+              subWorldId,
+              syncToNotion: true,
               updatedAt: now,
             })
             .where(eq(tasks.id, existingTaskId))
@@ -1317,6 +1325,8 @@ export async function syncNotionTasks(
             meetingId,
             projectId,
             workspaceId,
+            subWorldId,
+            syncToNotion: true,
             assigneeId,
             dueDate,
             done,

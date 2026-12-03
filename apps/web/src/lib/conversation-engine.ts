@@ -16,6 +16,35 @@ export async function createApiCaller() {
 
 type Caller = Awaited<ReturnType<typeof createApiCaller>>
 
+/**
+ * Task rows for the model: world / sub-world as names, whether the task lives in Notion, where it
+ * came from and its newest progress note — so Hugo can answer "מה פתוח ב-DAZ Management".
+ */
+async function withWorldNames<
+  T extends {
+    workspaceId: string | null
+    subWorldId: string | null
+    notionPageId: string | null
+    origin: { label: string }
+    lastUpdate: { body: string; createdAt: string } | null
+  },
+>(caller: Caller, rows: T[]) {
+  const tree = await caller.workspaces.tree()
+  const names = new Map<string, string>()
+  for (const w of tree) {
+    names.set(w.id, w.name)
+    for (const c of w.children) names.set(c.id, c.name)
+  }
+  return rows.map((t) => ({
+    ...t,
+    world: t.workspaceId ? names.get(t.workspaceId) ?? null : null,
+    subWorld: t.subWorldId ? names.get(t.subWorldId) ?? null : null,
+    inNotion: !!t.notionPageId,
+    originLabel: t.origin.label,
+    lastUpdateNote: t.lastUpdate ? { note: t.lastUpdate.body, at: t.lastUpdate.createdAt } : null,
+  }))
+}
+
 // ─── Date helpers ─────────────────────────────────────────────────────────────
 
 function todayIso(): string {
@@ -535,8 +564,36 @@ const baseToolDeclarations: FunctionDeclaration[] = [
           enum: ['high', 'medium', 'low'],
         },
         projectId: { type: SchemaType.STRING, description: 'Project ID to link (optional)' },
+        world: {
+          type: SchemaType.STRING,
+          description:
+            "The world the task belongs to, by name: e.g. 'DAZ', 'Dragontail', 'Alpir Consulting', 'פרטי' (optional). Tasks belong to a world, never to a sub-world.",
+        },
+        subWorld: {
+          type: SchemaType.STRING,
+          description:
+            "Optional sub-world inside that world, by name: e.g. 'Management' or 'Engineering' under DAZ. It is the Notion board the task is tagged with.",
+        },
+        syncToNotion: {
+          type: SchemaType.BOOLEAN,
+          description:
+            "true = also create the task in the Notion database of the sub-world/world; false = keep it only in ARO. Omit it to use that destination's default. Never push to Notion unless the owner asked or the default says so.",
+        },
       },
       required: ['title'],
+    },
+  },
+  {
+    name: 'add_task_update',
+    description:
+      "Append a dated progress note to a task, e.g. 'דיברתי עם דני והוא יעבוד על זה'. Use for: 'תעדכן במשימה X ש...', 'הוסף עדכון למשימה', 'note on task'. Notes stay in ARO and are not pushed to Notion.",
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {
+        query: { type: SchemaType.STRING, description: 'Keyword to find the task by title' },
+        note: { type: SchemaType.STRING, description: 'The progress note, in the owner\'s own words' },
+      },
+      required: ['query', 'note'],
     },
   },
   {
@@ -995,14 +1052,14 @@ export async function executeTool(
       if (priority) all = all.filter((t) => t.priority === priority)
       const order: Record<string, number> = { high: 0, medium: 1, low: 2 }
       all.sort((a, b) => (order[a.priority] ?? 1) - (order[b.priority] ?? 1))
-      return { tasks: all, count: all.length }
+      return { tasks: await withWorldNames(caller, all), count: all.length }
     }
 
     case 'get_overdue_tasks': {
       const all = await caller.tasks.list()
       const overdue = all.filter((t) => !t.done && t.dueDate && t.dueDate < todayStr)
       overdue.sort((a, b) => (a.dueDate ?? '').localeCompare(b.dueDate ?? ''))
-      return { tasks: overdue, count: overdue.length }
+      return { tasks: await withWorldNames(caller, overdue), count: overdue.length }
     }
 
     case 'get_calendar_conflicts': {
@@ -1409,13 +1466,38 @@ export async function executeTool(
     }
 
     case 'create_task': {
+      // World and sub-world arrive as names; resolve them against the tree (case-insensitive).
+      const tree = await caller.workspaces.tree()
+      const norm = (v: unknown) => String(v ?? '').trim().toLowerCase()
+      const world = args.world ? tree.find((w) => norm(w.name) === norm(args.world)) ?? tree.find((w) => norm(w.name).includes(norm(args.world))) : undefined
+      if (args.world && !world) {
+        return { error: `לא מצאתי עולם בשם "${args.world}"`, worlds: tree.map((w) => w.name) }
+      }
+      const sub = args.subWorld
+        ? (world?.children ?? tree.flatMap((w) => w.children)).find((c) => norm(c.name).includes(norm(args.subWorld)))
+        : undefined
+      if (args.subWorld && !sub) {
+        return { error: `לא מצאתי תת-עולם בשם "${args.subWorld}"`, subWorlds: (world?.children ?? []).map((c) => c.name) }
+      }
       const task = await caller.tasks.create({
         title: args.title as string,
         dueDate: (args.dueDate as string | undefined) ?? null,
         priority: (args.priority as 'high' | 'medium' | 'low' | undefined) ?? 'medium',
         projectId: (args.projectId as string | undefined) ?? null,
+        workspaceId: world?.id ?? null,
+        subWorldId: sub?.id ?? null,
+        ...(typeof args.syncToNotion === 'boolean' ? { syncToNotion: args.syncToNotion } : {}),
       })
-      return { task, created: true }
+      return { task, created: true, inNotion: !!task.notionPageId, world: world?.name ?? null, subWorld: sub?.name ?? null }
+    }
+
+    case 'add_task_update': {
+      const q = String(args.query ?? '').toLowerCase()
+      const open = (await caller.tasks.list()).filter((t) => !t.done)
+      const match = open.find((t) => t.title.toLowerCase().includes(q))
+      if (!match) return { found: false, query: args.query }
+      const update = await caller.tasks.addUpdate({ taskId: match.id, body: String(args.note ?? '') })
+      return { found: true, task: { id: match.id, title: match.title }, update }
     }
 
     case 'find_and_toggle_task': {

@@ -27,6 +27,7 @@ import { nodeId } from './harness-context'
 import { getOwnerProfile } from './owner-profile'
 import { listAffiliations } from './person-workspaces'
 import { loadAttention, otherAttendeeCount } from './relationship-attention'
+import { taskHarnessFields } from './task-harness-fields'
 import { loadWorldMap, worldOf } from './world-scope'
 import type { SourceStates } from './harness-sources'
 import type { HarnessInsightDraft, InsightSeverity, WaitingConversations } from './harness-reasoner'
@@ -721,6 +722,7 @@ export async function detectPromiseTaskStalled(ctx: DetectorBase): Promise<Harne
       (p) => [p.id, p.name] as const,
     ),
   )
+  const stalledFields = await taskHarnessFields(db, rows.map((r) => r.taskId))
   const worldMap = await loadWorldMap(db)
   const kindOfWorld = new Map(worldMap.worlds.map((w) => [w.id, w.kind]))
   const isWork = (workspaceId: string | null) => {
@@ -742,8 +744,11 @@ export async function detectPromiseTaskStalled(ctx: DetectorBase): Promise<Harne
     const stalledDays = daysBetween(localDay(list[0].taskUpdatedAt), today)
     // Urgent only for the owner's own overdue promise at work; the same rule as old commitments.
     const urgent = list.some((r) => r.owner === 'me' && !!r.dueInferred && r.dueInferred.slice(0, 10) < today && isWork(r.taskWorkspaceId))
-    const line = (r: (typeof rows)[number]) =>
-      `${r.owner === 'me' ? 'אתה הבטחת' : 'הובטח לך'}: ${r.content.slice(0, 70)} (${daysBetween(localDay(r.taskUpdatedAt), today)} ימים)`
+    const line = (r: (typeof rows)[number]) => {
+      // The owner's own progress note is the best answer to "why is this still not started".
+      const note = stalledFields.get(r.taskId)?.lastUpdate?.body
+      return `${r.owner === 'me' ? 'אתה הבטחת' : 'הובטח לך'}: ${r.content.slice(0, 70)} (${daysBetween(localDay(r.taskUpdatedAt), today)} ימים)${note ? ` · עדכון אחרון: ${note.slice(0, 60)}` : ''}`
+    }
     out.push({
       kind: 'promise_task_stalled',
       title:

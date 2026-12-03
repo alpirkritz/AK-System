@@ -672,6 +672,44 @@ const TASKS_COLUMNS = [
   'CREATE INDEX IF NOT EXISTS idx_tasks_workspace_id ON tasks(workspace_id)',
 ]
 
+/**
+ * Sub-world + sync switch on tasks, and the per-destination push default. Each backfill runs only
+ * in the call that actually creates its column, so it never overrides a later choice in settings.
+ */
+const TASK_SYNC_COLUMNS: Array<{ add: string; backfill: string[] }> = [
+  {
+    add: 'ALTER TABLE tasks ADD COLUMN sub_world_id TEXT',
+    backfill: [],
+  },
+  {
+    add: 'ALTER TABLE tasks ADD COLUMN sync_to_notion INTEGER NOT NULL DEFAULT 0',
+    backfill: ['UPDATE tasks SET sync_to_notion = 1 WHERE notion_page_id IS NOT NULL'],
+  },
+  {
+    add: 'ALTER TABLE workspaces ADD COLUMN push_default INTEGER NOT NULL DEFAULT 0',
+    // Today every workspace with a linked database pushes on create; keep that until the owner opts out.
+    backfill: [
+      'UPDATE workspaces SET push_default = 1 WHERE id IN (SELECT workspace_id FROM workspace_notion_databases)',
+    ],
+  },
+]
+
+const TASK_SYNC_INDEXES = [
+  'CREATE INDEX IF NOT EXISTS idx_tasks_sub_world_id ON tasks(sub_world_id)',
+]
+
+const TASK_UPDATES_TABLE = [
+  `CREATE TABLE IF NOT EXISTS task_updates (
+    id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON UPDATE no action ON DELETE cascade
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_task_updates_task_id ON task_updates(task_id)',
+]
+
 const WORKSPACE_NOTION_DATABASES_TABLE = [
   `CREATE TABLE IF NOT EXISTS workspace_notion_databases (
     id TEXT PRIMARY KEY,
@@ -1736,6 +1774,21 @@ function applySqliteMigrations(sqlite: Database) {
   for (const sql of WORKSPACE_NOTION_DATABASES_COLUMNS) {
     try { sqlite.prepare(sql).run() } catch (_) { /* column already exists */ }
   }
+  for (const step of TASK_SYNC_COLUMNS) {
+    let added = false
+    try { sqlite.prepare(step.add).run(); added = true } catch (_) { /* column already exists */ }
+    if (added) {
+      for (const sql of step.backfill) {
+        try { sqlite.prepare(sql).run() } catch (_) { /* backfill is best-effort */ }
+      }
+    }
+  }
+  for (const sql of TASK_SYNC_INDEXES) {
+    try { sqlite.prepare(sql).run() } catch (_) { /* index already exists */ }
+  }
+  for (const sql of TASK_UPDATES_TABLE) {
+    try { sqlite.prepare(sql).run() } catch (_) { /* ignore */ }
+  }
   for (const sql of PEOPLE_NOTION_SOURCES_TABLE) {
     try { sqlite.prepare(sql).run() } catch (_) { /* ignore */ }
   }
@@ -2106,6 +2159,7 @@ export const SERIES_ROSTER_SOURCES = schemaPg.SERIES_ROSTER_SOURCES
 export const ROSTER_EXCEPTION_KINDS = schemaPg.ROSTER_EXCEPTION_KINDS
 export const tasks = schema.tasks
 export const taskPeople = schema.taskPeople
+export const taskUpdates = schema.taskUpdates
 export const financeTrades = schema.financeTrades
 export const financeTransactions = schema.financeTransactions
 export const bankConnections = schema.bankConnections
@@ -2261,6 +2315,7 @@ export type SeriesRosterSource = (typeof schemaPg.SERIES_ROSTER_SOURCES)[number]
 export type RosterExceptionKind = (typeof schemaPg.ROSTER_EXCEPTION_KINDS)[number]
 export type Task = typeof schemaPg.tasks.$inferSelect
 export type NewTask = typeof schemaPg.tasks.$inferInsert
+export type TaskUpdate = typeof schemaPg.taskUpdates.$inferSelect
 export type FinanceTrade = typeof schemaPg.financeTrades.$inferSelect
 export type NewFinanceTrade = typeof schemaPg.financeTrades.$inferInsert
 export type FinanceTransaction = typeof schemaPg.financeTransactions.$inferSelect

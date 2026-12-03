@@ -21,6 +21,7 @@ import { listOpenInsights } from './harness-reasoner'
 import { normalizeTopic, recallMemories, wordTokens } from './memory-relevance'
 import { readProjectStanding } from './project-standing'
 import { projectWarmth } from './warmth'
+import { taskHarnessFields } from './task-harness-fields'
 
 type Db = ReturnType<typeof getDb>
 
@@ -75,6 +76,7 @@ export async function projectContext(db: Db, projectId: string) {
     : []
   const node = nodeId('project', projectId)
 
+  const openTaskFields = await taskHarnessFields(db, openTasks.map((t) => t.id))
   return {
     notFound: false as const,
     name: project.name,
@@ -86,7 +88,7 @@ export async function projectContext(db: Db, projectId: string) {
     brief: standing.brief ?? project.brief,
     briefStale: standing.stale,
     warmth: warmth ? { trend: warmth.trend, recentAvg: warmth.recentAvg, text: warmth.scoreText } : null,
-    openTasks,
+    openTasks: openTasks.map((t) => ({ ...t, ...(openTaskFields.get(t.id) ?? {}) })),
     recentMeetings: recentMeetings.map((m) => {
       const a = analyses.find((x) => x.meetingId === m.id)
       return { title: m.title, date: m.date, summary: a?.keyInsight ?? a?.topic ?? null }
@@ -131,7 +133,9 @@ export async function topicContext(db: Db, topic: string, now = new Date()) {
     .filter((m) => textHasToken(m.title, token) || textHasToken(analysisByMeeting.get(m.id)?.topic, token))
     .slice(0, 15)
     .map((m) => ({ title: m.title, date: m.date, summary: analysisByMeeting.get(m.id)?.keyInsight ?? null }))
-  const matchedTasks = taskRows.filter((t) => textHasToken(t.title, token)).slice(0, 15)
+  const matchedTaskRows = taskRows.filter((t) => textHasToken(t.title, token)).slice(0, 15)
+  const matchedFields = await taskHarnessFields(db, matchedTaskRows.map((t) => t.id))
+  const matchedTasks = matchedTaskRows.map((t) => ({ ...t, ...(matchedFields.get(t.id) ?? {}) }))
   const matchedGroups = groupRows.filter((g) => textHasToken(g.name, token)).map((g) => g.name as string)
   const memoryLines = memories.scoped[0]?.memories.map((m) => m.content) ?? []
 

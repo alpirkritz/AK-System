@@ -10,7 +10,15 @@ import {
   resolveDatabases,
 } from '../services/notion-tasks-sync'
 import { fetchDatabaseInfo } from '../services/notion-people-directory'
-import { assertValidParent, mergePreview, mergeWorkspaces } from '../services/workspace-scope'
+import {
+  assertValidParent,
+  destinationsForWorld,
+  mergePreview,
+  mergeWorkspaces,
+  normalizeWorld,
+  normalizeWorldPreview,
+  setPushDefault,
+} from '../services/workspace-scope'
 import { deleteLinksForEntity } from '../services/memory-relevance'
 
 const createInput = z.object({
@@ -30,6 +38,8 @@ const updateInput = z.object({
   kind: z.enum(WORKSPACE_KINDS).nullable().optional(),
   description: z.string().nullable().optional(),
   parentId: z.string().nullable().optional(),
+  /** New tasks tagged with this destination start with "sync to Notion" on. One per world. */
+  pushDefault: z.boolean().optional(),
 })
 
 const idInput = z.object({ id: z.string().min(1) })
@@ -260,9 +270,29 @@ export const workspacesRouter = router({
       updates.parentId = input.parentId
     }
     await ctx.db.update(workspaces).set(updates).where(eq(workspaces.id, input.id))
+    if (input.pushDefault !== undefined) {
+      try {
+        await setPushDefault(ctx.db, input.id, input.pushDefault)
+      } catch (err) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: err instanceof Error ? err.message : 'לא ניתן לשנות ברירת מחדל' })
+      }
+    }
     const [row] = await ctx.db.select().from(workspaces).where(eq(workspaces.id, input.id))
     return row ?? null
   }),
+
+  /** Notion destinations for a world: itself and its sub-worlds that have linked databases. */
+  destinationsForWorld: protectedProcedure
+    .input(z.object({ worldId: z.string().min(1) }))
+    .query(({ ctx, input }) => destinationsForWorld(ctx.db, input.worldId)),
+
+  normalizePreview: protectedProcedure
+    .input(z.object({ worldId: z.string().min(1) }))
+    .query(({ ctx, input }) => normalizeWorldPreview(ctx.db, input.worldId)),
+
+  normalize: protectedProcedure
+    .input(z.object({ worldId: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => ({ ok: true as const, moved: await normalizeWorld(ctx.db, input.worldId) })),
 
   delete: protectedProcedure.input(idInput).mutation(async ({ ctx, input }) => {
     const children = await ctx.db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.parentId, input.id))
@@ -270,6 +300,7 @@ export const workspacesRouter = router({
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'יש סביבות עבודה בתוך העולם הזה. העבר או מחק אותן קודם.' })
     }
     await ctx.db.update(tasks).set({ workspaceId: null }).where(eq(tasks.workspaceId, input.id))
+    await ctx.db.update(tasks).set({ subWorldId: null }).where(eq(tasks.subWorldId, input.id))
     await ctx.db.delete(workspaceNotionDatabases).where(eq(workspaceNotionDatabases.workspaceId, input.id))
     await ctx.db.delete(personWorkspaces).where(eq(personWorkspaces.workspaceId, input.id))
     await deleteLinksForEntity(ctx.db, 'workspace', input.id)

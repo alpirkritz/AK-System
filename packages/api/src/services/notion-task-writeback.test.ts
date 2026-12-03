@@ -954,7 +954,7 @@ describe('tasks.create Notion push integration', () => {
     )
 
     const caller = await createTestCaller()
-    const created = await caller.tasks.create({ title: 'משימה חדשה לדאז', workspaceId: 'ws_daz' })
+    const created = await caller.tasks.create({ title: 'משימה חדשה לדאז', workspaceId: 'ws_daz', syncToNotion: true })
 
     expect((created as { notionSync?: { ok: boolean; pageId: string } }).notionSync).toEqual({
       ok: true,
@@ -970,6 +970,19 @@ describe('tasks.create Notion push integration', () => {
     expect(created.notionStatusRaw).toBe('Not Started')
   })
 
+  it('a linked workspace does not push unless the switch is on or it is the default', async () => {
+    await linkDazWorkspace()
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const caller = await createTestCaller()
+    const created = await caller.tasks.create({ title: 'רק ב-ARO', workspaceId: 'ws_daz' })
+
+    expect((created as { notionSync?: unknown }).notionSync).toBeNull()
+    expect(created.source).toBe('manual')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('a failed Notion push leaves the task as an ordinary manual task', async () => {
     await linkDazWorkspace()
     vi.stubGlobal(
@@ -980,7 +993,7 @@ describe('tasks.create Notion push integration', () => {
     )
 
     const caller = await createTestCaller()
-    const created = await caller.tasks.create({ title: 'ייכשל', workspaceId: 'ws_daz' })
+    const created = await caller.tasks.create({ title: 'ייכשל', workspaceId: 'ws_daz', syncToNotion: true })
 
     const sync = (created as { notionSync?: { ok: boolean; reason?: string } }).notionSync
     expect(sync?.ok).toBe(false)
@@ -1043,6 +1056,7 @@ describe('tasks.create Notion push integration', () => {
     await caller.tasks.create({
       title: 'משימה משויכת',
       workspaceId: 'ws_daz',
+      syncToNotion: true,
       assigneeId: 'p_assignee_test',
       priority: 'high',
       status: 'in_progress',

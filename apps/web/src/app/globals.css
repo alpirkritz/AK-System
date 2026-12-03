@@ -301,13 +301,13 @@ body {
   outline-offset: 2px;
 }
 .dashboard-open-task__title {
-  /* w-0 + flex-1 is the reliable flex truncation recipe */
+  /* Wrap, never cut: the whole title is always readable (flex-1 + w-0 keeps it from widening the row) */
   flex: 1 1 0;
   width: 0;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.4;
   font-size: 14px;
   font-weight: 600;
   color: #eef3fb;
@@ -321,17 +321,13 @@ body {
 .dashboard-open-task__title:hover {
   color: #fff;
 }
-/* Phones and unfolded tablets: two lines of title beat a one-line ellipsis that eats most of the text */
+/* Phones and unfolded tablets: the title takes its own full-width line and wraps */
 @media (max-width: 1023px) {
   .dashboard-open-task {
     flex-wrap: wrap;
     row-gap: 6px;
   }
   .dashboard-open-task__title {
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
     flex-basis: calc(100% - 32px - 10px);
     width: auto;
     overflow-wrap: anywhere;

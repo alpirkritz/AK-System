@@ -26,9 +26,12 @@ export function worldBadgeParts(rows: WorldRow[], workspaceId?: string | null) {
  */
 export function WorldBadge({
   workspaceId,
+  subWorldId,
   showUnassigned = false,
 }: {
   workspaceId?: string | null
+  /** The task's sub-world tag, shown as a suffix: "DAZ · Management". */
+  subWorldId?: string | null
   showUnassigned?: boolean
 }) {
   const { data: rows = [] } = trpc.workspaces.list.useQuery(undefined, { staleTime: 60_000 })
@@ -36,6 +39,13 @@ export function WorldBadge({
   if (!workspaceId) return unassigned
   const parts = worldBadgeParts(rows, workspaceId)
   if (!parts) return unassigned
+  const sub = subWorldId && subWorldId !== workspaceId ? rows.find((w) => w.id === subWorldId) : null
+  if (sub) {
+    // "DAZ - Management" under DAZ reads "DAZ · Management", not "DAZ · DAZ - Management".
+    const world = rows.find((w) => w.id === workspaceId)?.name ?? ''
+    const short = world ? sub.name.replace(new RegExp(`^${world.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[-–—:·]\\s*`, 'i'), '') : sub.name
+    parts.text = `${parts.text} · ${short || sub.name}`
+  }
   return (
     <span
       className="pill text-[11px] whitespace-nowrap inline-flex items-center gap-1"
