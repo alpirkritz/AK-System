@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { format } from 'date-fns'
 import { Mic, Pause, Play, Square, X, RotateCcw } from 'lucide-react'
 import { trpc } from '@/lib/trpc'
+import { isSelfPersonName } from '@ak-system/api/lib/self-identity'
 import { useRecorder } from './lib/use-recorder'
 import {
   appendLocalChunk,
@@ -66,6 +67,11 @@ function clock(seconds: number): string {
 
 type PersonOption = { id: string; name: string }
 
+/** The owner is shown as "אני", as everywhere else in the app. */
+function shownName(name: string): string {
+  return isSelfPersonName(name) ? 'אני' : name
+}
+
 function PeoplePicker({
   selected,
   onChange,
@@ -86,9 +92,10 @@ function PeoplePicker({
     const first = suggested.filter((p) => !chosen.has(p.id))
     if (!q) return first.slice(0, 6)
     const firstIds = new Set(first.map((p) => p.id))
+    const matchesQuery = (name: string) => name.toLowerCase().includes(q) || shownName(name).includes(q)
     return [
-      ...first.filter((p) => p.name.toLowerCase().includes(q)),
-      ...everyone.filter((p) => !chosen.has(p.id) && !firstIds.has(p.id) && p.name.toLowerCase().includes(q)),
+      ...first.filter((p) => matchesQuery(p.name)),
+      ...everyone.filter((p) => !chosen.has(p.id) && !firstIds.has(p.id) && matchesQuery(p.name)),
     ].slice(0, 6)
   }, [everyone, query, selected, suggested])
   return (
@@ -96,11 +103,11 @@ function PeoplePicker({
       <div className="flex flex-wrap gap-1.5">
         {selected.map((p) => (
           <span key={p.id} className="pill text-xs inline-flex items-center gap-1" data-testid="voice-person-chip">
-            {p.name}
+            {shownName(p.name)}
             <button
               type="button"
               className="text-[#5a688c] hover:text-[#eef3fb]"
-              aria-label={`הסר את ${p.name}`}
+              aria-label={`הסר את ${shownName(p.name)}`}
               onClick={() => onChange(selected.filter((x) => x.id !== p.id))}
             >
               <X className="w-3 h-3" aria-hidden />
@@ -130,7 +137,7 @@ function PeoplePicker({
                   setQuery('')
                 }}
               >
-                {p.name}
+                {shownName(p.name)}
               </button>
             </li>
           ))}
@@ -305,7 +312,7 @@ function SpeakerPrompt({ recordingId }: { recordingId: string }) {
               <span className="text-xs text-[#5a688c]">{speaker.segmentCount} קטעי דיבור</span>
               {isAuto && (
                 <span className="pill text-[11px] text-[#2dd4bf]">
-                  זוהה אוטומטית{speaker.personName ? `: ${speaker.personName}` : ''}
+                  זוהה אוטומטית{speaker.personName ? `: ${shownName(speaker.personName)}` : ''}
                 </span>
               )}
               <button
