@@ -41,6 +41,7 @@ import {
   enqueueDmMessage,
   noteLidPhoneFromStanza,
   requeueDmMessages,
+  resolveAllowlistLids,
   resolveCapturedDm,
 } from './dm-capture.js'
 import { ingestHistoryMessages, noteCapturedMessageId } from './history-sync.js'
@@ -581,6 +582,8 @@ export async function startWhatsAppClient(): Promise<void> {
         if (liveLid.endsWith('@lid')) setSelfLid(liveLid)
         logger.info({ selfJid: config.selfJid, selfLid: config.selfLid }, 'WhatsApp connected')
       }
+      // Let the connection settle (and the init queries finish) before the lookups start.
+      setTimeout(resolveDmLids, 20_000)
     }
 
     if (connection === 'close') {
@@ -643,6 +646,16 @@ export async function startWhatsAppClient(): Promise<void> {
       }
     }
   })
+}
+
+/** Learns the `@lid` of every allowlisted phone. Safe to call any time; skipped while offline. */
+export function resolveDmLids(): void {
+  const current = sock
+  if (!current || !connected) return
+  void resolveAllowlistLids(async (phoneJids) => {
+    const res = await current.onWhatsApp(...phoneJids)
+    return (res ?? []).map((r) => ({ jid: r.jid, lid: (r as { lid?: string | null }).lid ?? null }))
+  }).catch((err) => logger.warn({ err }, 'LID resolution failed'))
 }
 
 export function getStatus(): BridgeStatus {

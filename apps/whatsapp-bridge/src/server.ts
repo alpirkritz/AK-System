@@ -14,6 +14,7 @@ import {
   getStatus,
   requestClusterSummary,
   requestGroupSummary,
+  resolveDmLids,
   sendWhatsAppGroupMessage,
   sendWhatsAppMessage,
   startPairing,
@@ -168,6 +169,7 @@ export function createServer(): express.Application {
       return
     }
     const count = reloadDmConfig(raw.map((j: unknown) => String(j)))
+    resolveDmLids()
     res.json({ ok: true, count })
   })
 

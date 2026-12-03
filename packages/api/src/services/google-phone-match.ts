@@ -153,3 +153,56 @@ export function matchGooglePhones(
 
   return { proposals: [...proposals.values()], skipped, unmatched }
 }
+
+export type NewContactSkipReason = 'phone_exists' | 'person_exists' | 'duplicate_phone' | 'no_name'
+
+export type NewPhoneContact = {
+  resourceName: string
+  name: string
+  phone: string
+  email: string | null
+}
+
+export type NewContactSkip = { reason: NewContactSkipReason; googleName: string }
+
+/**
+ * Google contacts with a phone that no existing person accounts for: not by phone, not by email, not
+ * by name. Those become new people. Anything that could be an existing person is skipped so a
+ * contact never creates a duplicate of someone the review queue already holds (ignored people included).
+ */
+export function planNewPhoneContacts(
+  rows: PhonePerson[],
+  contacts: GooglePhoneContact[],
+): { toCreate: NewPhoneContact[]; skipped: NewContactSkip[] } {
+  const phones = new Set(rows.map((p) => normalizePhone(p.phone)).filter((p): p is string => !!p))
+  const emails = new Set(rows.map((p) => normEmail(p.email)).filter((e): e is string => !!e))
+  const names = new Set(rows.map((p) => normalizePersonName(p.name)))
+  const toCreate: NewPhoneContact[] = []
+  const skipped: NewContactSkip[] = []
+  const seen = new Set<string>()
+
+  for (const c of contacts) {
+    const phone = normalizePhone(c.phone)
+    if (!phone) continue
+    const name = c.displayName.trim()
+    if (name.length < 2 || name === c.resourceName) {
+      skipped.push({ reason: 'no_name', googleName: c.displayName })
+      continue
+    }
+    if (phones.has(phone)) {
+      skipped.push({ reason: 'phone_exists', googleName: name })
+      continue
+    }
+    if (seen.has(phone)) {
+      skipped.push({ reason: 'duplicate_phone', googleName: name })
+      continue
+    }
+    if (c.emails.some((e) => emails.has(e.trim().toLowerCase())) || names.has(normalizePersonName(name))) {
+      skipped.push({ reason: 'person_exists', googleName: name })
+      continue
+    }
+    seen.add(phone)
+    toCreate.push({ resourceName: c.resourceName, name, phone: c.phone.trim(), email: c.emails[0] ?? null })
+  }
+  return { toCreate, skipped }
+}

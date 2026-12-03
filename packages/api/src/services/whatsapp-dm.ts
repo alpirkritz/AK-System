@@ -3,7 +3,7 @@
  * stores, nightly summaries with proposed commitments, and DM retention.
  */
 import { orgPromptBlock } from './org-chart'
-import { and, asc, desc, eq, gt, inArray, lt, lte, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, lt, lte, ne, sql } from 'drizzle-orm'
 import {
   commitments,
   meetingPeople,
@@ -58,7 +58,7 @@ export async function dmJidsForPerson(db: Db, personId: string, phone: string | 
 
 /** Every JID the bridge may forward, with the person it belongs to. */
 export async function dmAllowlist(db: Db): Promise<Map<string, string>> {
-  const rows = await db.select({ id: people.id, phone: people.phone }).from(people).where(eq(people.captureWhatsapp, true))
+  const rows = await db.select({ id: people.id, phone: people.phone }).from(people).where(and(eq(people.captureWhatsapp, true), ne(people.status, 'ignored')))
   const map = new Map<string, string>()
   for (const p of rows) {
     for (const jid of await dmJidsForPerson(db, p.id, p.phone)) map.set(jid, p.id)
@@ -118,6 +118,7 @@ export async function ingestDmMessages(db: Db, messages: DmIngestMessage[]): Pro
 
   let stored = 0
   let skipped = 0
+  const promoted = new Set<string>()
   const now = new Date().toISOString()
   for (const m of messages) {
     const text = typeof m.text === 'string' ? m.text.trim() : ''
@@ -151,6 +152,11 @@ export async function ingestDmMessages(db: Db, messages: DmIngestMessage[]): Pro
       createdAt: now,
     })
     stored++
+    promoted.add(personId)
+  }
+  // A first message is the first interaction: an imported (hidden) contact joins the main list.
+  if (promoted.size > 0) {
+    await db.update(people).set({ status: 'confirmed' }).where(and(inArray(people.id, [...promoted]), eq(people.status, 'unconfirmed')))
   }
   return { stored, skipped }
 }

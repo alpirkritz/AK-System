@@ -29,6 +29,9 @@ export const DAY_START_HOUR = 7
 /** An open incident is re-announced this often. */
 export const REMIND_HOURS = 12
 
+/** A down bridge is probed once more after this long before it counts as an outage (reconnects take seconds). */
+export const RECHECK_DELAY_MS = 20_000
+
 export type HealthProblem = 'unreachable' | 'disconnected' | 'stale'
 
 export interface HealthInput {
@@ -153,25 +156,52 @@ export interface HealthRunResult {
   channels?: { push: boolean; telegram: boolean }
 }
 
+export interface BridgeProbe {
+  status: HealthInput['status']
+  statusError: string | null
+}
+
+async function probeBridge(): Promise<BridgeProbe> {
+  try {
+    const s = await getBridgeStatus()
+    const last = s.recentDisconnects?.[s.recentDisconnects.length - 1]
+    return {
+      status: {
+        connected: !!s.connected,
+        lastError: s.lastError ?? null,
+        needsRepair: !!s.needsRepair,
+        lastDisconnectCode: last?.statusCode ?? null,
+      },
+      statusError: null,
+    }
+  } catch (err) {
+    return { status: null, statusError: err instanceof Error ? err.message : 'unreachable' }
+  }
+}
+
+/**
+ * WhatsApp drops the socket now and then (503 / 500) and the bridge is back within seconds. A probe
+ * that lands in that window must not alert, so an unreachable or disconnected bridge is asked again
+ * once. `needsRepair` is not transient and is never re-probed.
+ */
+export async function probeWithRecheck(
+  probe: () => Promise<BridgeProbe>,
+  delayMs = RECHECK_DELAY_MS,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<BridgeProbe> {
+  const first = await probe()
+  const down = first.status === null || (!first.status.connected && !first.status.needsRepair)
+  if (!down) return first
+  await sleep(delayMs)
+  return probe()
+}
+
 export async function runWhatsappHealthCheck(db: Db, now = new Date()): Promise<HealthRunResult> {
   if (!isBridgeConfigured()) return { ok: true, skipped: 'not-configured' }
   const pref = await getSchedulablePreference(WHATSAPP_HEALTH_TYPE)
   if (!pref.enabled) return { ok: true, skipped: 'disabled' }
 
-  let status: HealthInput['status'] = null
-  let statusError: string | null = null
-  try {
-    const s = await getBridgeStatus()
-    const last = s.recentDisconnects?.[s.recentDisconnects.length - 1]
-    status = {
-      connected: !!s.connected,
-      lastError: s.lastError ?? null,
-      needsRepair: !!s.needsRepair,
-      lastDisconnectCode: last?.statusCode ?? null,
-    }
-  } catch (err) {
-    statusError = err instanceof Error ? err.message : 'unreachable'
-  }
+  const { status, statusError } = await probeWithRecheck(probeBridge)
 
   const verdict = evaluateWhatsappHealth({
     status,

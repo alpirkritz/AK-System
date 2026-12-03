@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { router, protectedProcedure } from '../trpc'
 import { syncGoogleContacts } from '../services/google-contacts-sync'
-import { applyGooglePhones, previewGooglePhones } from '../services/google-phone-fill'
+import { applyGooglePhones, applyNewPhoneContacts, previewGooglePhones, previewNewPhoneContacts } from '../services/google-phone-fill'
 import { applyGoogleProfiles, previewGoogleProfiles } from '../services/google-profile-fill'
 
 export const contactsRouter = router({
@@ -15,6 +15,12 @@ export const contactsRouter = router({
   previewGooglePhones: protectedProcedure.mutation(async ({ ctx }) => {
     return previewGooglePhones(ctx.db)
   }),
+
+  /** Contacts with a phone that match nobody (nothing is written). */
+  previewNewPhoneContacts: protectedProcedure.mutation(async ({ ctx }) => previewNewPhoneContacts(ctx.db)),
+
+  /** Creates those contacts as hidden people with WhatsApp capture on. */
+  applyNewPhoneContacts: protectedProcedure.mutation(async ({ ctx }) => applyNewPhoneContacts(ctx.db)),
 
   /** Applies a reviewed subset. Phones come from a fresh preview. Names are the edited phone-book names. */
   applyGooglePhones: protectedProcedure

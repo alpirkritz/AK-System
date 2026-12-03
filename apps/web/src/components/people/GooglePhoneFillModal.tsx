@@ -42,8 +42,18 @@ export function GooglePhoneFillModal({ onClose }: { onClose: () => void }) {
     },
   })
 
+  const newPreview = trpc.contacts.previewNewPhoneContacts.useMutation()
+  const importAll = trpc.contacts.applyNewPhoneContacts.useMutation({
+    onSuccess: async (res) => {
+      await utils.people.invalidate()
+      setImported(res.created === 1 ? 'נוסף איש קשר אחד' : `נוספו ${res.created} אנשי קשר`)
+    },
+  })
+  const [imported, setImported] = useState<string | null>(null)
+
   useEffect(() => {
     preview.mutate()
+    newPreview.mutate()
     // Preview once when the dialog opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -134,11 +144,26 @@ export function GooglePhoneFillModal({ onClose }: { onClose: () => void }) {
             </div>
           )}
 
-          {preview.data && preview.data.unmatched > 0 && (
-            <p className="text-xs text-[#5a688c] mt-3">
-              {preview.data.unmatched} אנשי קשר בגוגל בלי התאמה — לא נוספו.
-            </p>
+          {newPreview.data && newPreview.data.toCreate.length > 0 && !imported && (
+            <div className="card p-3 mt-4" data-testid="google-phone-import-all">
+              <div className="text-sm font-semibold text-[#eef3fb] mb-1">
+                {newPreview.data.toCreate.length} אנשי קשר חדשים עם טלפון
+              </div>
+              <p className="text-xs text-[#7a89ab] mb-3">
+                יתווספו כאנשים מוסתרים, וקליטת הודעות פרטיות מוואטסאפ דולקת עבורם מעכשיו. הם יופיעו ברשימה רק אחרי הודעה או אינטראקציה ראשונה.
+              </p>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={importAll.isPending}
+                onClick={() => importAll.mutate()}
+              >
+                {importAll.isPending ? 'מייבא…' : `ייבא ${newPreview.data.toCreate.length}`}
+              </button>
+              {importAll.error && <p className="text-sm text-red-400 mt-2">{importAll.error.message}</p>}
+            </div>
           )}
+          {imported && <p className="text-sm text-[#2dd4bf] mt-3" role="status">{imported}, וואטסאפ דולק</p>}
         </div>
 
         <div className="flex gap-2 mt-4 justify-end">

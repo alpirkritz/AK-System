@@ -3,7 +3,7 @@ import { describe, expect, it, beforeEach } from 'vitest'
 process.env.BRIDGE_SECRET = process.env.BRIDGE_SECRET || 'test'
 process.env.AUTH_STATE_PATH = process.env.AUTH_STATE_PATH || '/tmp/ak-bridge-dm-test'
 
-const { reloadDmConfig, resolveCapturedDm, phoneJidForLid, enqueueDmMessage, drainDmQueue, clearLearnedLids, noteLidPhoneFromStanza } = await import('./dm-capture.js')
+const { reloadDmConfig, resolveCapturedDm, phoneJidForLid, enqueueDmMessage, drainDmQueue, clearLearnedLids, noteLidPhoneFromStanza, resolveAllowlistLids } = await import('./dm-capture.js')
 
 const PN = '972501234567@s.whatsapp.net'
 const LID = '11122233344455@lid'
@@ -63,5 +63,45 @@ describe('DM queue', () => {
     enqueueDmMessage(m)
     expect(drainDmQueue()).toHaveLength(1)
     expect(drainDmQueue()).toHaveLength(0)
+  })
+})
+
+describe('resolveAllowlistLids', () => {
+  const PN2 = '972502222222@s.whatsapp.net'
+  const LID2 = '55566677788899@lid'
+
+  beforeEach(() => {
+    clearLearnedLids()
+    reloadDmConfig([PN, PN2])
+  })
+
+  it('learns the lid of each allowlisted phone so an attribute-less chat is captured', async () => {
+    const lookup = async (jids: string[]) => jids.map((jid) => ({ jid, lid: jid === PN ? LID : null }))
+    const out = await resolveAllowlistLids(lookup, { pauseMs: 0 })
+    expect(out).toEqual({ asked: 2, learned: 1 })
+    expect(resolveCapturedDm(LID, [], isSelf)).toEqual({ jid: PN, altJid: LID })
+  })
+
+  it('does not ask again for phones already answered, and batches the rest', async () => {
+    const calls: string[][] = []
+    const lookup = async (jids: string[]) => {
+      calls.push(jids)
+      return jids.map((jid) => ({ jid, lid: jid === PN2 ? LID2 : null }))
+    }
+    await resolveAllowlistLids(lookup, { batchSize: 1, pauseMs: 0 })
+    expect(calls).toEqual([[PN], [PN2]])
+    await resolveAllowlistLids(lookup, { batchSize: 1, pauseMs: 0 })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('stops on a lookup failure and retries those phones next time', async () => {
+    let fail = true
+    const lookup = async (jids: string[]) => {
+      if (fail) throw new Error('rate limited')
+      return jids.map((jid) => ({ jid, lid: LID }))
+    }
+    expect(await resolveAllowlistLids(lookup, { pauseMs: 0 })).toEqual({ asked: 0, learned: 0 })
+    fail = false
+    expect((await resolveAllowlistLids(lookup, { pauseMs: 0 })).asked).toBe(2)
   })
 })

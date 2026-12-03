@@ -89,6 +89,8 @@ export function dmAllowlistSize(): number {
 
 export function clearLearnedLids(): void {
   lidToPhone.clear()
+  lidAsked.clear()
+  warnedLids.clear()
 }
 
 /** Remember that an `@lid` chat is this phone. Ignores anything that is not that pair. */
@@ -124,10 +126,75 @@ export function noteLidPhoneFromStanza(attrs: Record<string, string | undefined>
   }
   const from = attrs.from ? bareUserJid(attrs.from) : ''
   if (from.endsWith('@lid') && !lidToPhone.has(from)) {
-    logger.info({ attrs: Object.keys(attrs) }, 'LID chat without a phone pair')
+    if (!warnedLids.has(from)) {
+      warnedLids.add(from)
+      logger.info({ attrs: Object.keys(attrs) }, 'LID chat without a phone pair')
+    }
   } else if (lidToPhone.size > before) {
     logger.info({ mapped: lidToPhone.size }, 'Learned a private-chat phone')
   }
+}
+
+/** Chats already reported as having no phone pair, so the log shows each once. */
+const warnedLids = new Set<string>()
+
+export interface LidLookupResult {
+  jid: string
+  lid?: string | null
+}
+/** Asks WhatsApp which `@lid` belongs to each phone JID (Baileys `onWhatsApp`). */
+export type LidLookup = (phoneJids: string[]) => Promise<LidLookupResult[] | undefined>
+
+let resolvingLids = false
+/** Phones WhatsApp already answered for in this process; a miss is not asked again until restart. */
+const lidAsked = new Set<string>()
+
+/** Allowlisted phone JIDs whose `@lid` is not known yet and that were not asked this run. */
+export function allowlistPhonesWithoutLid(): string[] {
+  const known = new Set(lidToPhone.values())
+  return [...allowlist].filter((j) => j.endsWith('@s.whatsapp.net') && !known.has(j) && !lidAsked.has(j))
+}
+
+/**
+ * Learns the `@lid` of every allowlisted phone so a private chat is captured even when its
+ * messages carry no phone attribute. Batched and paced; one run at a time.
+ */
+export async function resolveAllowlistLids(
+  lookup: LidLookup,
+  opts: { batchSize?: number; pauseMs?: number } = {},
+): Promise<{ asked: number; learned: number }> {
+  if (resolvingLids) return { asked: 0, learned: 0 }
+  resolvingLids = true
+  const batchSize = opts.batchSize ?? 40
+  const pauseMs = opts.pauseMs ?? 1500
+  let asked = 0
+  let learned = 0
+  try {
+    const todo = allowlistPhonesWithoutLid()
+    for (let i = 0; i < todo.length; i += batchSize) {
+      const batch = todo.slice(i, i + batchSize)
+      let results: LidLookupResult[] | undefined
+      try {
+        results = await lookup(batch)
+      } catch (err) {
+        logger.warn({ err }, 'LID lookup failed, will retry on the next run')
+        break
+      }
+      for (const jid of batch) lidAsked.add(jid)
+      asked += batch.length
+      for (const r of results ?? []) {
+        if (!r.lid) continue
+        const before = lidToPhone.size
+        rememberLidPhone(r.lid, r.jid)
+        if (lidToPhone.size > before) learned++
+      }
+      if (pauseMs > 0 && i + batchSize < todo.length) await new Promise((r) => setTimeout(r, pauseMs))
+    }
+  } finally {
+    resolvingLids = false
+  }
+  if (asked > 0) logger.info({ asked, learned, mapped: lidToPhone.size }, 'Resolved allowlisted LIDs')
+  return { asked, learned }
 }
 
 export interface ContactLike {

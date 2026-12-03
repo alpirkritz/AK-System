@@ -86,6 +86,24 @@ describe('WhatsApp 1:1 capture', () => {
     expect(rows[0]).toMatchObject({ personId: 'p1', whatsappJid: DANA_JID, fromMe: true, pinned: false })
   })
 
+  it('promotes a hidden imported contact on its first message, and never captures an ignored person', async () => {
+    const db = getTestDb()
+    await db.update(people).set({ status: 'unconfirmed' }).where(eq(people.id, 'p1'))
+    await enableCapture('p1')
+    await db.update(people).set({ status: 'ignored', captureWhatsapp: true }).where(eq(people.id, 'p2'))
+
+    expect([...(await dmAllowlist(db)).values()]).toEqual(['p1'])
+    const res = await ingestDmMessages(db, [
+      msg('h1', 'היי', Date.now() - 1000),
+      msg('h2', 'ignored person', Date.now() - 1000, false, '972507654321@s.whatsapp.net'),
+    ])
+    expect(res).toEqual({ stored: 1, skipped: 1 })
+    const [dana] = await db.select({ status: people.status }).from(people).where(eq(people.id, 'p1'))
+    const [ron] = await db.select({ status: people.status }).from(people).where(eq(people.id, 'p2'))
+    expect(dana?.status).toBe('confirmed')
+    expect(ron?.status).toBe('ignored')
+  })
+
   it('matches an @lid chat through a manual link or the alt JID, and links a nearby meeting', async () => {
     const db = getTestDb()
     await enableCapture('p1')

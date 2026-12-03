@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dayStartMs, decideHealthAction, evaluateWhatsappHealth, REMIND_HOURS, type HealthInput } from './whatsapp-health'
+import { dayStartMs, decideHealthAction, evaluateWhatsappHealth, probeWithRecheck, REMIND_HOURS, type HealthInput } from './whatsapp-health'
 
 const TZ = 'Asia/Jerusalem'
 // 2026-11-14 20:30 Israel (UTC+2) = 18:30Z
@@ -52,6 +52,47 @@ describe('evaluateWhatsappHealth', () => {
   it('flags disconnected and unreachable bridges immediately', () => {
     expect(evaluateWhatsappHealth(input({ status: { connected: false, lastError: 'Logged out' } })).problem).toBe('disconnected')
     expect(evaluateWhatsappHealth(input({ status: null, statusError: 'ECONNREFUSED' })).problem).toBe('unreachable')
+  })
+})
+
+describe('probeWithRecheck', () => {
+  const up = { status: { connected: true, lastError: null }, statusError: null }
+  const down = { status: { connected: false, lastError: null, lastDisconnectCode: 503 }, statusError: null }
+  const unreachable = { status: null, statusError: 'timeout' }
+  const seq = (...r: Array<typeof up | typeof down | typeof unreachable>) => {
+    let i = 0
+    const calls = { n: 0 }
+    return { calls, probe: async () => { calls.n++; return r[Math.min(i++, r.length - 1)]! } }
+  }
+  const noSleep = async () => {}
+
+  it('does not re-probe a healthy bridge', async () => {
+    const { probe, calls } = seq(up)
+    expect(await probeWithRecheck(probe, 0, noSleep)).toBe(up)
+    expect(calls.n).toBe(1)
+  })
+
+  it('a reconnect that heals between probes is healthy', async () => {
+    const { probe } = seq(down, up)
+    expect((await probeWithRecheck(probe, 0, noSleep)).status?.connected).toBe(true)
+  })
+
+  it('an unreachable bridge that answers the second time is healthy', async () => {
+    const { probe } = seq(unreachable, up)
+    expect((await probeWithRecheck(probe, 0, noSleep)).status?.connected).toBe(true)
+  })
+
+  it('a bridge still down on the second probe stays down', async () => {
+    const { probe, calls } = seq(down, down)
+    expect((await probeWithRecheck(probe, 0, noSleep)).status?.connected).toBe(false)
+    expect(calls.n).toBe(2)
+  })
+
+  it('needsRepair is not re-probed', async () => {
+    const repair = { status: { connected: false, lastError: null, needsRepair: true }, statusError: null }
+    const { probe, calls } = seq(repair, up)
+    await probeWithRecheck(probe, 0, noSleep)
+    expect(calls.n).toBe(1)
   })
 })
 

@@ -6,6 +6,7 @@ import { applyMatchedPhones, describePeopleApiError, includeInPhoneSync } from '
 import {
   matchGooglePhones,
   pickGooglePhone,
+  planNewPhoneContacts,
   type GooglePhoneContact,
   type PhonePerson,
 } from './google-phone-match'
@@ -227,5 +228,43 @@ describe('applyMatchedPhones', () => {
     expect(row?.phone).toBeNull()
     expect(row?.name).toBe('דנה')
     expect(row?.capture).toBe(false)
+  })
+})
+
+describe('planNewPhoneContacts', () => {
+  const person = (over: Partial<PhonePerson>): PhonePerson => ({ id: 'p1', name: 'דנה כהן', email: null, phone: null, status: 'confirmed', ...over })
+  const contact = (over: Partial<GooglePhoneContact>): GooglePhoneContact => ({
+    resourceName: 'people/c1', displayName: 'רון לוי', emails: [], phone: '050-111-2222', ...over,
+  })
+
+  it('creates a person for a contact nobody accounts for', () => {
+    const out = planNewPhoneContacts([person({})], [contact({})])
+    expect(out.toCreate).toEqual([{ resourceName: 'people/c1', name: 'רון לוי', phone: '050-111-2222', email: null }])
+  })
+
+  it('skips a phone any person already has, in any local format and for ignored people too', () => {
+    const rows = [person({ phone: '+972 50 111 2222', status: 'ignored' })]
+    const out = planNewPhoneContacts(rows, [contact({})])
+    expect(out.toCreate).toEqual([])
+    expect(out.skipped[0]?.reason).toBe('phone_exists')
+  })
+
+  it('skips a contact whose email or name matches an existing person', () => {
+    const rows = [person({ email: 'ron@x.com' }), person({ id: 'p2', name: 'יעל בר' })]
+    const byEmail = planNewPhoneContacts(rows, [contact({ emails: ['RON@x.com'] })])
+    const byName = planNewPhoneContacts(rows, [contact({ displayName: 'יעל  בר' })])
+    expect(byEmail.skipped[0]?.reason).toBe('person_exists')
+    expect(byName.skipped[0]?.reason).toBe('person_exists')
+  })
+
+  it('creates one person when two contacts share a phone', () => {
+    const out = planNewPhoneContacts([], [contact({}), contact({ resourceName: 'people/c2', displayName: 'ר. לוי' })])
+    expect(out.toCreate).toHaveLength(1)
+    expect(out.skipped[0]?.reason).toBe('duplicate_phone')
+  })
+
+  it('skips a contact that has no real name', () => {
+    const out = planNewPhoneContacts([], [contact({ displayName: 'people/c1' })])
+    expect(out.skipped[0]?.reason).toBe('no_name')
   })
 })

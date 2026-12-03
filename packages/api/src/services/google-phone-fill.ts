@@ -3,11 +3,15 @@
  * never inserts a person. See google-phone-match.ts.
  */
 import { and, eq, getDb, or, people, sql } from '@ak-system/database'
+import { randomUUID } from 'node:crypto'
 import { listGoogleConnections, getAccessTokenForConnection } from './google-connections'
 import { pushDmAllowlist, setCaptureWhatsapp } from './whatsapp-dm'
 import {
   matchGooglePhones,
   pickGooglePhone,
+  planNewPhoneContacts,
+  type NewContactSkip,
+  type NewPhoneContact,
   type GooglePhoneContact,
   type GooglePhoneNumber,
   type PhoneProposal,
@@ -87,11 +91,9 @@ async function fetchPhoneContacts(accessToken: string): Promise<GooglePhoneConta
   return out
 }
 
-export async function previewGooglePhones(db: Db = getDb()): Promise<GooglePhonePreview> {
+async function loadPhoneContacts(): Promise<{ contacts: GooglePhoneContact[]; errors: string[]; connected: boolean }> {
   const connections = await listGoogleConnections()
-  if (connections.length === 0) {
-    return { proposals: [], skipped: [], unmatched: 0, errors: ['אין חיבור Google מחובר'] }
-  }
+  if (connections.length === 0) return { contacts: [], errors: ['אין חיבור Google מחובר'], connected: false }
 
   const contacts: GooglePhoneContact[] = []
   const errors: string[] = []
@@ -105,6 +107,12 @@ export async function previewGooglePhones(db: Db = getDb()): Promise<GooglePhone
       errors.push(`${accountKey}: ${err instanceof Error ? err.message : 'טעינת אנשי הקשר נכשלה'}`)
     }
   }
+  return { contacts, errors, connected: true }
+}
+
+export async function previewGooglePhones(db: Db = getDb()): Promise<GooglePhonePreview> {
+  const { contacts, errors, connected } = await loadPhoneContacts()
+  if (!connected) return { proposals: [], skipped: [], unmatched: 0, errors }
 
   const rows = await db
     .select({
@@ -171,4 +179,52 @@ export async function applyGooglePhones(
   }
   const applied = await applyMatchedPhones(db, fills, preview.proposals)
   return { ...applied, errors: preview.errors }
+}
+
+export interface NewContactsPreview {
+  toCreate: NewPhoneContact[]
+  skipped: NewContactSkip[]
+  errors: string[]
+}
+
+async function personRows(db: Db) {
+  return db
+    .select({ id: people.id, name: people.name, email: people.email, phone: people.phone, status: people.status })
+    .from(people)
+}
+
+/** Google contacts with a phone that match nobody; applying creates them as hidden (`unconfirmed`) people. */
+export async function previewNewPhoneContacts(db: Db = getDb()): Promise<NewContactsPreview> {
+  const { contacts, errors } = await loadPhoneContacts()
+  const { toCreate, skipped } = planNewPhoneContacts(await personRows(db), contacts)
+  return { toCreate, skipped, errors }
+}
+
+/**
+ * Creates the people a fresh preview proposes, with WhatsApp capture on from now. They stay
+ * `unconfirmed` (out of the main list) until a first message or interaction promotes them.
+ */
+export async function applyNewPhoneContacts(db: Db): Promise<{ created: number; errors: string[] }> {
+  const preview = await previewNewPhoneContacts(db)
+  if (preview.toCreate.length === 0) return { created: 0, errors: preview.errors }
+  const now = new Date().toISOString()
+  let created = 0
+  for (const c of preview.toCreate) {
+    await db.insert(people).values({
+      id: `p_gphone_${randomUUID().slice(0, 12)}`,
+      name: c.name,
+      email: c.email,
+      phone: c.phone,
+      role: null,
+      color: '#e8c547',
+      status: 'unconfirmed',
+      source: 'manual',
+      captureWhatsapp: true,
+      captureWhatsappSince: now,
+      createdAt: now,
+    })
+    created++
+  }
+  await pushDmAllowlist(db)
+  return { created, errors: preview.errors }
 }
