@@ -12,28 +12,95 @@ export default function PrivacyPage() {
 
         <section className="space-y-2 text-sm text-[#b8c4de]">
           <p>
-            ARO היא כלי אישי פרטי של משתמש יחיד. המידע נשמר על שרת בבעלות הבעלים ואינו נמכר, משותף
-            או מועבר לצדדים שלישיים.
+            ARO היא כלי אישי פרטי של משתמש יחיד. המידע נשמר על שרת בבעלות הבעלים ואינו נמכר או
+            משותף עם צדדים שלישיים. הגישה לאפליקציה מוגבלת לחשבון Google של הבעלים.
+          </p>
+          <p>האפליקציה מבקשת את ההרשאות הבאות בחשבון ה-Google של הבעלים בלבד:</p>
+          <ul className="list-disc ps-5 space-y-1">
+            <li>
+              <span dir="ltr">calendar.readonly</span> ו-<span dir="ltr">calendar.events</span> —
+              קריאת אירועי היומן לצורך הצגת פגישות והכנה אליהן. הכתיבה מוגבלת לדחיית הזמנה בשם
+              הבעלים ולעותקים ששייכים לאפליקציה עצמה.
+            </li>
+            <li>
+              <span dir="ltr">gmail.readonly</span> — חיפוש וקריאה של הודעות כדי לקשר מיילים לאנשים,
+              לפגישות ולהתחייבויות, ולייבא דוחות ברוקר. האפליקציה לא שולחת, משנה או מוחקת מיילים.
+            </li>
+            <li>
+              <span dir="ltr">contacts.readonly</span> — קריאת אנשי הקשר של הבעלים כדי להשלים טלפון,
+              חברה ותפקיד אצל אנשים במערכת.
+            </li>
+            <li>
+              <span dir="ltr">userinfo.email</span> — זיהוי חשבון ה-Google המחובר.
+            </li>
+            <li>
+              <span dir="ltr">drive.file</span> — גיבויים מוצפנים בקבצים ובתיקיות שהאפליקציה עצמה
+              יצרה ב-Drive. היא אינה קוראת קבצים אחרים.
+            </li>
+          </ul>
+          <p>
+            תוכן מנתוני Google עשוי להישלח למודל בינה מלאכותית (Gemini API של Google) אך ורק כדי
+            להפיק סיכומים ותשובות עבור הבעלים. המפעיל אינו משתמש בנתונים אלה לפרסום ואינו מאמן
+            בהם מודלים.
           </p>
           <p>
-            אפליקציית ה-OAuth &quot;AK System Backup&quot; מבקשת הרשאה אחת בלבד:
-            <span dir="ltr"> drive.file</span>. היא יכולה לגשת רק לקבצים ולתיקיות שהיא עצמה יצרה
-            בחשבון ה-Google Drive של הבעלים, ושם היא שומרת גיבויים מוצפנים של המידע של הבעלים. היא
-            אינה קוראת או משנה אף קובץ אחר ב-Drive.
+            השימוש במידע שמתקבל מ-Google APIs ובהעברתו לאפליקציה אחרת עומד בדרישות{' '}
+            <a
+              className="underline"
+              dir="ltr"
+              href="https://developers.google.com/terms/api-services-user-data-policy"
+            >
+              Google API Services User Data Policy
+            </a>
+            , כולל דרישות ה-Limited Use.
           </p>
         </section>
 
         <section className="space-y-2 text-sm text-[#b8c4de]" dir="ltr">
           <p>
             ARO is a private, single-user tool. Data is stored on a server owned by its operator and
-            is never sold, shared with, or disclosed to third parties.
+            is never sold or shared with third parties. Access is restricted to the owner&apos;s
+            Google account.
+          </p>
+          <p>The app requests these Google scopes, only for the owner&apos;s own account:</p>
+          <ul className="list-disc ps-5 space-y-1">
+            <li>
+              <code>calendar.readonly</code>, <code>calendar.events</code>: read calendar events to
+              show meetings and prepare for them. Writes are limited to declining an invitation on the
+              owner&apos;s behalf and to copies owned by the app itself.
+            </li>
+            <li>
+              <code>gmail.readonly</code>: search and read messages to link email to people,
+              meetings and commitments, and to import broker statements. The app never sends,
+              modifies or deletes email.
+            </li>
+            <li>
+              <code>contacts.readonly</code>: read the owner&apos;s contacts to fill in phone,
+              company and job title for people in the app.
+            </li>
+            <li>
+              <code>userinfo.email</code>: identify which Google account is connected.
+            </li>
+            <li>
+              <code>drive.file</code>: encrypted (age) backups in files and folders the app created
+              itself. It does not read, list or modify any other file in Drive.
+            </li>
+          </ul>
+          <p>
+            Content from Google user data may be sent to an AI model (Google Gemini API) solely to
+            produce summaries and answers for the owner. The operator does not use this data for
+            advertising and does not use it to develop or train AI models.
           </p>
           <p>
-            The &quot;AK System Backup&quot; Google OAuth app requests a single scope,{' '}
-            <code>drive.file</code>. It can only access files and folders it created itself in the
-            operator&apos;s own Google Drive, where it stores encrypted (age) backups of the
-            operator&apos;s own data. It does not read, list, or modify any other file in Drive, and
-            Google user data is not used for any other purpose.
+            ARO&apos;s use and transfer to any other app of information received from Google APIs
+            adheres to the{' '}
+            <a
+              className="underline"
+              href="https://developers.google.com/terms/api-services-user-data-policy"
+            >
+              Google API Services User Data Policy
+            </a>
+            , including the Limited Use requirements.
           </p>
           <p>
             Contact: <a className="underline" href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
