@@ -11,11 +11,11 @@ test.describe('Task workspaces', () => {
 
     const modal = page.locator('.modal')
     await expect(modal).toBeVisible({ timeout: 10000 })
-    await expect(modal.getByLabel('כותרת')).toBeFocused()
+    await expect(modal.getByPlaceholder('מה צריך לעשות?')).toBeFocused()
 
-    await modal.getByLabel('כותרת').fill(title)
+    await modal.getByPlaceholder('מה צריך לעשות?').fill(title)
     await modal.getByLabel('עולם').selectOption({ label: 'Dragontail' })
-    await modal.getByRole('button', { name: 'הוסף' }).click()
+    await modal.getByRole('button', { name: 'שמור' }).click()
 
     await expect(modal).toBeHidden({ timeout: 10000 })
     await expect(page.getByText('נוספה משימה')).toBeVisible()
@@ -31,7 +31,7 @@ test.describe('Task workspaces', () => {
     await page.getByRole('button', { name: 'הוסף משימה' }).click()
     const modal = page.locator('.modal')
     await expect(modal).toBeVisible({ timeout: 10000 })
-    await modal.getByLabel('כותרת').fill('לא אמורה להישמר')
+    await modal.getByPlaceholder('מה צריך לעשות?').fill('לא אמורה להישמר')
     await page.keyboard.press('Escape')
     await expect(modal).toBeHidden()
 
@@ -49,9 +49,9 @@ test.describe('Task workspaces', () => {
       await page.getByRole('button', { name: 'הוסף משימה' }).click()
       const modal = page.locator('.modal')
       await expect(modal).toBeVisible({ timeout: 10000 })
-      await modal.getByLabel('כותרת').fill(title)
+      await modal.getByPlaceholder('מה צריך לעשות?').fill(title)
       await modal.getByLabel('עולם').selectOption({ label: workspace })
-      await modal.getByRole('button', { name: 'הוסף' }).click()
+      await modal.getByRole('button', { name: 'שמור' }).click()
       await expect(modal).toBeHidden({ timeout: 10000 })
     }
 

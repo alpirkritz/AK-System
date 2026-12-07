@@ -280,6 +280,16 @@ export function TaskModal({
   }
 
   const isEdit = !!editingTaskId
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, onClose])
+
   const isPending = create.isPending || update.isPending || setTaskPeople.isPending
 
   if (!open) return null
@@ -319,6 +329,7 @@ export function TaskModal({
                   value={form.title}
                   onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
                   placeholder="מה צריך לעשות?"
+                  autoFocus={!isEdit}
                 />
                 {!isEdit && explanations?.title && (
                   <p className="mt-1 text-[11px] text-[#647399]">💡 {explanations.title}</p>
