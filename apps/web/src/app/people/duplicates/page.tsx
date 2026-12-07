@@ -34,6 +34,10 @@ export default function PeopleDuplicatesPage() {
     setSelectedKey(null)
     utils.people.findDuplicates.invalidate()
     utils.people.list.invalidate()
+    utils.people.listPaginated.invalidate()
+    utils.people.reviewQueue.invalidate()
+    void utils.people.reviewQueueCount.invalidate()
+    utils.people.filterOptions.invalidate()
   }
   const merge = trpc.people.merge.useMutation({ onSuccess: done })
   const notDuplicate = trpc.people.markNotDuplicate.useMutation({ onSuccess: done })

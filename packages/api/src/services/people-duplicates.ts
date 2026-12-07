@@ -55,38 +55,75 @@ export function levenshtein(a: string, b: string): number {
   return prev[b.length]
 }
 
+/** Edit distance, or `max + 1` as soon as it must exceed `max` (the O(n²) pass only needs near misses). */
+function levenshteinWithin(a: string, b: string, max: number): number {
+  if (a === b) return 0
+  if (Math.abs(a.length - b.length) > max) return max + 1
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]
+    let rowMin = i
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+      if (cur[j] < rowMin) rowMin = cur[j]
+    }
+    if (rowMin > max) return max + 1
+    prev = cur
+  }
+  return prev[b.length]
+}
+
+function sortedTokens(name: string): string {
+  return name.split(' ').filter(Boolean).sort().join(' ')
+}
+
 function sameTokens(a: string, b: string): boolean {
   const ta = a.split(' ').filter(Boolean).sort().join(' ')
   const tb = b.split(' ').filter(Boolean).sort().join(' ')
   return ta.length > 0 && ta === tb
 }
 
-/** Scores one pair; null when nothing suggests they are the same person. */
-export function scorePair(a: DuplicatePerson, b: DuplicatePerson): { confidence: number; reasons: string[] } | null {
+interface PreparedPerson {
+  person: DuplicatePerson
+  email: string | undefined
+  phone: string | null
+  name: string
+  tokens: string
+  company: string | undefined
+}
+
+function prepare(person: DuplicatePerson): PreparedPerson {
+  return {
+    person,
+    email: person.email?.trim().toLowerCase(),
+    phone: normalizePhone(person.phone),
+    name: normalizeParticipantName(person.name),
+    tokens: sortedTokens(normalizeParticipantName(person.name)),
+    company: person.company?.trim().toLowerCase(),
+  }
+}
+
+function scorePrepared(a: PreparedPerson, b: PreparedPerson): { confidence: number; reasons: string[] } | null {
   const reasons: string[] = []
   let confidence = 0
-  const emailA = a.email?.trim().toLowerCase()
-  const emailB = b.email?.trim().toLowerCase()
-  if (emailA && emailA === emailB) {
+  if (a.email && a.email === b.email) {
     confidence = Math.max(confidence, 1)
     reasons.push('אותו אימייל')
   }
-  const phoneA = normalizePhone(a.phone)
-  const phoneB = normalizePhone(b.phone)
-  if (phoneA && phoneA === phoneB) {
+  if (a.phone && a.phone === b.phone) {
     confidence = Math.max(confidence, 0.95)
     reasons.push('אותו טלפון')
   }
-  const nameA = normalizeParticipantName(a.name)
-  const nameB = normalizeParticipantName(b.name)
+  const nameA = a.name
+  const nameB = b.name
   if (nameA.length >= 3 && nameB.length >= 3) {
-    const companyA = a.company?.trim().toLowerCase()
-    const sameCompany = !!companyA && companyA === b.company?.trim().toLowerCase()
-    if (nameA === nameB || sameTokens(nameA, nameB)) {
+    const sameCompany = !!a.company && a.company === b.company
+    if (nameA === nameB || (a.tokens.length > 0 && a.tokens === b.tokens)) {
       confidence = Math.max(confidence, sameCompany ? 0.9 : 0.85)
       reasons.push('אותו שם')
     } else if (Math.abs(nameA.length - nameB.length) <= 3) {
-      const dist = levenshtein(nameA, nameB)
+      const longest = Math.max(nameA.length, nameB.length)
+      const dist = levenshteinWithin(nameA, nameB, Math.max(2, Math.floor(0.15 * longest) + 1))
       const similarity = 1 - dist / Math.max(nameA.length, nameB.length)
       if (dist < 3 && sameCompany) {
         confidence = Math.max(confidence, 0.8)
@@ -98,6 +135,11 @@ export function scorePair(a: DuplicatePerson, b: DuplicatePerson): { confidence:
     }
   }
   return confidence > 0 ? { confidence, reasons } : null
+}
+
+/** Scores one pair; null when nothing suggests they are the same person. */
+export function scorePair(a: DuplicatePerson, b: DuplicatePerson): { confidence: number; reasons: string[] } | null {
+  return scorePrepared(prepare(a), prepare(b))
 }
 
 function canonical(a: string, b: string): [string, string] {
@@ -123,12 +165,14 @@ export async function findDuplicatePairs(db: Db): Promise<DuplicatePair[]> {
       .map((r) => `${r.a}|${r.b}`),
   )
   const pairs: DuplicatePair[] = []
+  // Normalise each person once instead of once per pair: the pass is O(n²).
+  const prepared = rows.map(prepare)
   for (let i = 0; i < rows.length; i++) {
     for (let j = i + 1; j < rows.length; j++) {
+      const score = scorePrepared(prepared[i], prepared[j])
+      if (!score) continue
       const [x, y] = canonical(rows[i].id, rows[j].id)
       if (reviewed.has(`${x}|${y}`)) continue
-      const score = scorePair(rows[i], rows[j])
-      if (!score) continue
       // Keep the confirmed/older-looking record on the left so "keep left" is the natural default.
       const leftFirst = rows[i].status === 'confirmed' || rows[j].status !== 'confirmed'
       pairs.push({

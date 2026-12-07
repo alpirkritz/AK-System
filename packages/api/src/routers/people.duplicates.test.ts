@@ -77,6 +77,34 @@ describe('people duplicates', () => {
   })
 })
 
+describe('people.merge visibility', () => {
+  beforeEach(async () => {
+    await resetDb()
+  })
+
+  it('confirms the kept person so the merged contact stays in the people list', async () => {
+    const db = getTestDb()
+    await db.insert(people).values([
+      person('from', 'Dana'),
+      person('to', 'Dana Levi', { status: 'unconfirmed' }),
+      person('ign', 'Ignored Ido', { status: 'ignored' }),
+    ])
+    const caller = await createTestCaller()
+    await caller.people.merge({ fromId: 'from', toId: 'to' })
+    expect((await caller.people.list()).map((p) => p.id)).toContain('to')
+    expect((await caller.people.listPaginated({})).items.map((p) => p.id)).toContain('to')
+    expect((await db.select().from(people).where(eq(people.id, 'from'))).length).toBe(0)
+  })
+
+  it('search can leave ignored people out of merge pickers', async () => {
+    const db = getTestDb()
+    await db.insert(people).values([person('a', 'Ido Cohen'), person('b', 'Ido Levi', { status: 'ignored' })])
+    const caller = await createTestCaller()
+    expect((await caller.people.search({ query: 'Ido' })).length).toBe(2)
+    expect((await caller.people.search({ query: 'Ido', excludeIgnored: true })).map((p) => p.id)).toEqual(['a'])
+  })
+})
+
 describe('scorePair', () => {
   it('treats swapped name order as the same name', () => {
     const base = { email: null, phone: null, company: null, role: null, status: 'confirmed', source: 'manual' }

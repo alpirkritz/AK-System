@@ -26,7 +26,7 @@ import {
   peopleNotionSources,
   PEOPLE_STATUSES,
 } from '@ak-system/database'
-import { eq, or, like, sql, and, asc, desc, inArray } from 'drizzle-orm'
+import { eq, or, like, sql, and, asc, desc, inArray, ne } from 'drizzle-orm'
 import { ensureSelfPerson, getSelfPersonName, isSelfPersonName } from '../services/self-person'
 import { repointPersonExternalIds, upsertPersonExternalId } from '../services/person-external-ids'
 import { compareDuplicatePair, findDuplicatePairs, markNotDuplicate, notifyNewDuplicates } from '../services/people-duplicates'
@@ -440,6 +440,12 @@ export const peopleRouter = router({
     })
   }),
 
+  /** Badge count for the People page; the full queue is only fetched on the review tab. */
+  reviewQueueCount: protectedProcedure.query(async ({ ctx }) => {
+    const [row] = await ctx.db.select({ n: sql<number>`count(*)` }).from(people).where(eq(people.status, 'unconfirmed'))
+    return row?.n ?? 0
+  }),
+
   confirm: protectedProcedure.input(idInput).mutation(async ({ ctx, input }) => {
     await ctx.db.update(people).set({ status: 'confirmed' }).where(eq(people.id, input.id))
     return { ok: true }
@@ -561,6 +567,10 @@ export const peopleRouter = router({
 
       await moveAliasesOnMerge(ctx.db, input.fromId, input.toId)
       await moveEntityMemoryLinks(ctx.db, 'person', input.fromId, input.toId)
+
+      // The kept record must stay visible: lists only show confirmed people, and the owner just
+      // chose this person as the one to keep, even if it was an unconfirmed calendar attendee.
+      await ctx.db.update(people).set({ status: 'confirmed' }).where(eq(people.id, input.toId))
 
       // Remove the source person (cascades remove its now-duplicate links)
       // Harness mutes follow the person who stays (harness-hardening).
@@ -685,20 +695,21 @@ export const peopleRouter = router({
   }),
 
   search: protectedProcedure
-    .input(z.object({ query: z.string().min(1) }))
+    .input(z.object({ query: z.string().min(1), excludeIgnored: z.boolean().optional() }))
     .query(async ({ ctx, input }) => {
       const q = '%' + input.query.trim() + '%'
+      const match = or(
+        like(people.name, q),
+        sql`COALESCE(${people.role}, '') LIKE ${q}`,
+        sql`COALESCE(${people.email}, '') LIKE ${q}`,
+        sql`COALESCE(${people.company}, '') LIKE ${q}`,
+        sql`COALESCE(${people.tags}, '') LIKE ${q}`,
+        sql`COALESCE(${people.expertIn}, '') LIKE ${q}`,
+      )
       return ctx.db
         .select()
         .from(people)
-        .where(or(
-          like(people.name, q),
-          sql`COALESCE(${people.role}, '') LIKE ${q}`,
-          sql`COALESCE(${people.email}, '') LIKE ${q}`,
-          sql`COALESCE(${people.company}, '') LIKE ${q}`,
-          sql`COALESCE(${people.tags}, '') LIKE ${q}`,
-          sql`COALESCE(${people.expertIn}, '') LIKE ${q}`,
-        ))
+        .where(input.excludeIgnored ? and(match, ne(people.status, 'ignored')) : match)
         .orderBy(people.name)
     }),
 
