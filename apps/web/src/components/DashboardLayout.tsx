@@ -36,8 +36,8 @@ import { NotificationBell } from './NotificationBell'
 import { WorldFilterProvider } from '@/lib/world-filter'
 import { WorldSwitcher } from './WorldSwitcher'
 
-const QuickAddTaskModal = dynamic(
-  () => import('./QuickAddTaskModal').then((m) => m.QuickAddTaskModal),
+const GlobalTaskModal = dynamic(
+  () => import('./GlobalTaskModal').then((m) => m.GlobalTaskModal),
   { ssr: false },
 )
 
@@ -361,15 +361,13 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
         </button>
       )}
 
-      <QuickAddTaskModal
+      <GlobalTaskModal
         open={quickAddOpen}
         onClose={() => {
           setQuickAddOpen(false)
           fabRef.current?.focus()
         }}
-        onCreated={(sync) =>
-          setTaskAddedMessage(sync && !sync.ok ? 'נוספה משימה, אבל לא נוצרה ב-Notion' : 'נוספה משימה')
-        }
+        onMessage={setTaskAddedMessage}
       />
 
       {taskAddedMessage && (
