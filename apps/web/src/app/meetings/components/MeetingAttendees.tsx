@@ -1,6 +1,23 @@
 'use client'
 
+import { useMemo } from 'react'
 import { trpc } from '@/lib/trpc'
+import { MeetingPeoplePicker } from '@/components/ui/MeetingPeoplePicker'
+
+/** An attendee missing from the confirmed list (e.g. a calendar guest awaiting review) still shows. */
+function UnlistedAttendee({ personId }: { personId: string }) {
+  const { data: person } = trpc.people.getById.useQuery({ id: personId })
+  if (!person) return null
+  return (
+    <div className="flex gap-2.5 items-center">
+      <div className="avatar w-[34px] h-[34px] text-[13px] shrink-0">{person.name[0]}</div>
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium">{person.name}</div>
+        <div className="text-[11px] text-[#5a688c]">לא מאושר עדיין</div>
+      </div>
+    </div>
+  )
+}
 
 type PersonRow = {
   id: string
@@ -29,6 +46,34 @@ export function MeetingAttendees({
       void utils.people.list.invalidate()
     },
   })
+
+  const detach = trpc.meetings.detachPerson.useMutation({
+    onSuccess: () => {
+      void utils.meetings.getById.invalidate()
+      void utils.meetings.list.invalidate()
+    },
+  })
+  const createPerson = trpc.people.create.useMutation({
+    onSuccess: () => {
+      void utils.people.list.invalidate()
+      void utils.people.listPaginated.invalidate()
+    },
+  })
+  const options = useMemo(
+    () => people.map((p) => ({ id: p.id, name: p.name, company: p.company, role: p.role, color: p.color })),
+    [people],
+  )
+
+  function onPickerChange(ids: string[]) {
+    for (const id of ids) if (!peopleIds.includes(id)) attach.mutate({ meetingId, personId: id })
+    for (const id of peopleIds) if (!ids.includes(id)) detach.mutate({ meetingId, personId: id })
+  }
+
+  async function createForPicker(name: string) {
+    const created = await createPerson.mutateAsync({ name })
+    await attach.mutateAsync({ meetingId, personId: created.id })
+    return created.id
+  }
 
   const allTags = new Set<string>()
   people.forEach((person) => {
@@ -78,33 +123,23 @@ export function MeetingAttendees({
         </div>
       )}
 
-      {peopleIds.length === 0 && (
-        <p className="text-sm text-[#97a4c2]">עדיין אין משתתפים בפגישה</p>
-      )}
+      <div className="mb-3">
+        <MeetingPeoplePicker
+          people={options}
+          selectedIds={peopleIds}
+          onChange={onPickerChange}
+          label="הוספת משתתפים"
+          emptyText="עדיין אין משתתפים בפגישה"
+          onCreate={createForPicker}
+          creating={createPerson.isPending || attach.isPending}
+        />
+      </div>
 
+      {/* Listed attendees show as removable chips in the picker; guests not yet confirmed show here. */}
       <div className="space-y-2">
-        {peopleIds.map((pid) => {
-          const person = people.find((item) => item.id === pid)
-          if (!person) return null
-          return (
-            <div key={pid} className="flex gap-2.5 items-center">
-              <div
-                className="avatar w-[34px] h-[34px] text-[13px] border-[1.5px] shrink-0"
-                style={{
-                  background: (person.color ?? '#2dd4bf') + '22',
-                  color: person.color ?? '#2dd4bf',
-                  borderColor: (person.color ?? '#2dd4bf') + '33',
-                }}
-              >
-                {person.name[0]}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium">{person.name}</div>
-                {person.role ? <div className="text-[11px] text-[#5a688c]">{person.role}</div> : null}
-              </div>
-            </div>
-          )
-        })}
+        {peopleIds
+          .filter((pid) => !people.some((item) => item.id === pid))
+          .map((pid) => <UnlistedAttendee key={pid} personId={pid} />)}
       </div>
     </div>
   )

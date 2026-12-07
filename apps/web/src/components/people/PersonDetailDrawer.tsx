@@ -113,6 +113,7 @@ export function PersonDetailDrawer({ personId, onClose }: Props) {
       void utils.people.listPaginated.invalidate()
       void utils.people.list.invalidate()
       void utils.people.reviewQueue.invalidate()
+    void utils.people.reviewQueueCount.invalidate()
       void utils.people.filterOptions.invalidate()
       setMerging(false)
       setMergeSearch('')
@@ -120,7 +121,7 @@ export function PersonDetailDrawer({ personId, onClose }: Props) {
     },
   })
   const { data: mergeResults = [] } = trpc.people.search.useQuery(
-    { query: mergeSearch },
+    { query: mergeSearch, excludeIgnored: true },
     { enabled: merging && mergeSearch.trim().length > 0 },
   )
   const invalidatePersonProjects = () => {

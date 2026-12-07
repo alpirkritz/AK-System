@@ -55,9 +55,13 @@ export default function PeoplePage() {
   const [tab, setTab] = useState<'contacts' | 'review'>('contacts')
   const [phoneFillOpen, setPhoneFillOpen] = useState(false)
   const [profileFillOpen, setProfileFillOpen] = useState(false)
-  const { data: reviewQueue = [] } = trpc.people.reviewQueue.useQuery()
-  const { data: duplicates } = trpc.people.findDuplicates.useQuery(undefined, { staleTime: 60_000 })
-  const { data: flags } = trpc.insights.relationshipFlags.useQuery(undefined, { staleTime: 60_000 })
+  const { data: reviewCount = 0 } = trpc.people.reviewQueueCount.useQuery()
+  const { data: duplicates } = trpc.people.findDuplicates.useQuery(undefined, {
+    staleTime: 60_000,
+    // Heavy O(n²) pass: wait for the list so it does not hold up the batched request.
+    enabled: !!state.data,
+  })
+  const { data: flags } = trpc.insights.relationshipFlags.useQuery(undefined, { staleTime: 60_000, enabled: !!state.data })
   const { data: notionState } = trpc.tasks.notionConfigured.useQuery()
   const utils = trpc.useUtils()
   const [syncMessage, setSyncMessage] = useState<string | null>(null)
@@ -110,7 +114,7 @@ export default function PeoplePage() {
           aria-pressed={tab === 'review'}
           onClick={() => setTab('review')}
         >
-          לאישור{reviewQueue.length > 0 ? ` (${reviewQueue.length})` : ''}
+          לאישור{reviewCount > 0 ? ` (${reviewCount})` : ''}
         </button>
         <Link href="/people/duplicates" className="filter-chip" data-testid="duplicates-link">
           {duplicateCount > 0 ? `${duplicateCount} כפילויות חשודות` : 'כפילויות'}

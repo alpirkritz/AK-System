@@ -15,6 +15,7 @@ export function PeopleReviewQueue() {
 
   const invalidate = () => {
     void utils.people.reviewQueue.invalidate()
+    void utils.people.reviewQueueCount.invalidate()
     void utils.people.listPaginated.invalidate()
     void utils.people.list.invalidate()
   }
@@ -25,7 +26,7 @@ export function PeopleReviewQueue() {
   })
 
   const { data: searchResults = [] } = trpc.people.search.useQuery(
-    { query: mergeSearch },
+    { query: mergeSearch, excludeIgnored: true },
     { enabled: mergingId !== null && mergeSearch.trim().length > 0 },
   )
 
