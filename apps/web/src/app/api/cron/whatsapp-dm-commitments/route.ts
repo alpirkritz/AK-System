@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
 import { buildCommitmentNotification, freshCommitments, scanDmCommitments } from '@ak-system/api'
 import { createNotification } from '@/lib/notification-store'
+import { withDmScanLock } from '@/lib/whatsapp-live-scan'
 import { hasPositiveCount, reindexHarnessScopes } from '@/lib/harness-incremental'
 
 /**
@@ -26,7 +27,7 @@ async function run(request: NextRequest): Promise<NextResponse> {
     }
   }
   try {
-    const result = await scanDmCommitments(getDb())
+    const result = await withDmScanLock(() => scanDmCommitments(getDb()))
     // Backfilled messages still land in /commitments, they just don't push (COMMITMENT_FRESH_HOURS).
     const fresh = freshCommitments(result.proposed)
     if (fresh.length > 0) {

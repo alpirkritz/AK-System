@@ -2,12 +2,14 @@ import { type NextRequest, NextResponse } from 'next/server'
 import { verifyWhatsAppBridgeAuth } from '@/lib/whatsapp-bot'
 import { getDb } from '@ak-system/database'
 import { ingestDmMessages, type DmIngestMessage, markSourceFailed, markSourceOk } from '@ak-system/api'
+import { scheduleDmLiveScan } from '@/lib/whatsapp-live-scan'
 
 /**
  * POST /api/whatsapp/dm/ingest — 1:1 messages from the bridge for allowlisted people.
  * The allowlist is re-checked here; messages from people with capture off, or older than the
- * moment capture was switched on, are dropped. Pure persistence — no replies and no
- * notifications, so history-sync messages (`historySync: true`) take the same path as live ones.
+ * moment capture was switched on, are dropped. No replies. Live messages also schedule a debounced
+ * commitment scan of that chat (lib/whatsapp-live-scan); history-sync messages (`historySync: true`)
+ * are stored the same way but never trigger it.
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
   if (!verifyWhatsAppBridgeAuth(request)) {
@@ -24,7 +26,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'messages are required' }, { status: 400 })
   }
   try {
-    const result = await ingestDmMessages(getDb(), messages)
+    // Fresh messages (not history, not backfill) schedule a scan of that chat after a short quiet
+    // period. Nothing here waits for it: the bridge gets its ack as soon as the rows are stored.
+    const result = await ingestDmMessages(getDb(), messages, { onLivePeople: scheduleDmLiveScan })
     await markSourceOk(getDb(), 'whatsapp')
     return NextResponse.json({ ok: true, ...result })
   } catch (err) {

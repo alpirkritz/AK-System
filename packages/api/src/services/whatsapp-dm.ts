@@ -87,6 +87,8 @@ export interface DmIngestMessage {
   fromMe: boolean
   text: string
   timestamp: number
+  /** Set by the bridge for messages replayed from a history sync rather than received live. */
+  historySync?: boolean
 }
 
 async function nearestMeetingId(db: Db, personId: string, ts: number): Promise<string | null> {
@@ -106,7 +108,15 @@ async function nearestMeetingId(db: Db, personId: string, ts: number): Promise<s
  * Stores bridge messages for people with capture on. Anything for a person with capture off, or
  * older than the moment capture was switched on, is dropped here even if the bridge sent it.
  */
-export async function ingestDmMessages(db: Db, messages: DmIngestMessage[]): Promise<{ stored: number; skipped: number }> {
+export async function ingestDmMessages(
+  db: Db,
+  messages: DmIngestMessage[],
+  options: {
+    /** Called once with the people who got a new message that is live (not history, not backfill). */
+    onLivePeople?: (personIds: string[]) => void
+    now?: number
+  } = {},
+): Promise<{ stored: number; skipped: number }> {
   const allow = await dmAllowlist(db)
   if (allow.size === 0) return { stored: 0, skipped: messages.length }
   const personIds = [...new Set(allow.values())]
@@ -119,6 +129,8 @@ export async function ingestDmMessages(db: Db, messages: DmIngestMessage[]): Pro
   let stored = 0
   let skipped = 0
   const promoted = new Set<string>()
+  const livePeople = new Set<string>()
+  const liveCutoff = (options.now ?? Date.now()) - COMMITMENT_LIVE_WINDOW_MS
   const now = new Date().toISOString()
   for (const m of messages) {
     const text = typeof m.text === 'string' ? m.text.trim() : ''
@@ -153,7 +165,9 @@ export async function ingestDmMessages(db: Db, messages: DmIngestMessage[]): Pro
     })
     stored++
     promoted.add(personId)
+    if (!m.historySync && ts >= liveCutoff) livePeople.add(personId)
   }
+  if (livePeople.size > 0) options.onLivePeople?.([...livePeople])
   // A first message is the first interaction: an imported (hidden) contact joins the main list.
   if (promoted.size > 0) {
     await db.update(people).set({ status: 'confirmed' }).where(and(inArray(people.id, [...promoted]), eq(people.status, 'unconfirmed')))
@@ -304,6 +318,8 @@ function asText(v: unknown): string {
   return typeof v === 'string' ? v.trim() : ''
 }
 
+/** A stored message older than this is backfill: it is scanned by the cron, not by the live trigger. */
+export const COMMITMENT_LIVE_WINDOW_MS = 6 * 3_600_000
 const MAX_COMMITMENTS_PER_CHAT = 3
 const PRIOR_CONTEXT_LIMIT = 20
 const DISMISSED_LOOKBACK = 30
@@ -636,13 +652,23 @@ export interface DmCommitmentScanResult {
 export async function scanDmCommitments(
   db: Db,
   now = Date.now(),
-  options: { classify?: MessageClassifier } = {},
+  options: {
+    classify?: MessageClassifier
+    /** Scan only these people (the live trigger). Without it every active chat is scanned (the cron). */
+    personIds?: string[]
+  } = {},
 ): Promise<DmCommitmentScanResult> {
   const windowStart = now - SUMMARY_WINDOW_DAYS * DAY_MS
+  const scope = options.personIds
+  if (scope && scope.length === 0) return { people: 0, commitments: 0, proposed: [] }
   const active = await db
     .select({ personId: whatsappDmMessages.personId })
     .from(whatsappDmMessages)
-    .where(gt(whatsappDmMessages.ts, windowStart))
+    .where(
+      scope
+        ? and(gt(whatsappDmMessages.ts, windowStart), inArray(whatsappDmMessages.personId, scope))
+        : gt(whatsappDmMessages.ts, windowStart),
+    )
     .groupBy(whatsappDmMessages.personId)
 
   const result: DmCommitmentScanResult = { people: 0, commitments: 0, proposed: [] }

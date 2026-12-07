@@ -131,6 +131,12 @@ export {
 } from './services/whatsapp-summary-clusters'
 export { generateClusterSummary } from './services/whatsapp-insights'
 export {
+  createDebouncedRunner,
+  createSerialLock,
+  messagesLookLikeCommitments,
+  type DebouncedRunner,
+} from './services/live-scan'
+export {
   ingestDmMessages,
   pushDmAllowlist,
   summarizeDmChats,

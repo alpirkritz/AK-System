@@ -30,6 +30,8 @@ import {
   clearGroupBuffer,
   getGroupBuffer,
   getGroupLastActivity,
+  ackPersistQueue,
+  persistQueueDepth,
   enqueuePersistMessage,
   drainPersistQueues,
   requeuePersistMessages,
@@ -37,6 +39,8 @@ import {
 } from './group-buffer.js'
 import {
   dmAllowlistSize,
+  ackDmQueue,
+  dmQueueDepth,
   drainDmQueue,
   enqueueDmMessage,
   noteLidPhoneFromStanza,
@@ -70,6 +74,8 @@ export interface BridgeStatus {
   replyEnabled: boolean
   dmAllowlist: number
   watchedGroups: number
+  /** Messages captured but not yet acknowledged by AK (also mirrored to disk). */
+  queueDepth: { dm: number; group: number }
   /** Last disconnects with their WhatsApp status codes (newest last). */
   recentDisconnects: DisconnectRecord[]
   /** Messages that failed to decrypt in the last 10 minutes. */
@@ -320,6 +326,7 @@ function captureDmMessage(msg: proto.IWebMessageInfo, target: { jid: string; alt
     timestamp: messageTimestampMs(msg) ?? Date.now(),
   })
   noteCapturedMessageId(id)
+  scheduleFastFlush()
 }
 
 async function flushDmQueue(): Promise<void> {
@@ -337,6 +344,7 @@ async function flushDmQueue(): Promise<void> {
       logger.warn({ status: res.status }, 'DM ingest failed — requeueing')
       requeueDmMessages(messages)
     } else {
+      ackDmQueue()
       logger.info({ count: messages.length }, 'Flushed 1:1 messages to AK')
     }
   } catch (err) {
@@ -345,8 +353,40 @@ async function flushDmQueue(): Promise<void> {
   }
 }
 
-/** Flush queued watched-group and allowlisted 1:1 messages to the AK database. */
+let flushing = false
+let flushAgain = false
+
+/** Flush queued watched-group and allowlisted 1:1 messages to the AK database. One run at a time. */
 export async function flushPersistQueues(): Promise<void> {
+  if (flushing) {
+    flushAgain = true
+    return
+  }
+  flushing = true
+  try {
+    do {
+      flushAgain = false
+      await flushPersistQueuesOnce()
+    } while (flushAgain)
+  } finally {
+    flushing = false
+  }
+}
+
+const FAST_FLUSH_DELAY_MS = 2_000
+let fastFlushTimer: ReturnType<typeof setTimeout> | null = null
+
+/** A live message was just captured: deliver it within ~2 s instead of waiting for the 60 s tick. */
+function scheduleFastFlush(): void {
+  if (fastFlushTimer) return
+  fastFlushTimer = setTimeout(() => {
+    fastFlushTimer = null
+    void flushPersistQueues().catch((err) => logger.warn({ err }, 'Fast flush failed'))
+  }, FAST_FLUSH_DELAY_MS)
+  if (typeof fastFlushTimer.unref === 'function') fastFlushTimer.unref()
+}
+
+async function flushPersistQueuesOnce(): Promise<void> {
   await flushDmQueue()
   const ingestUrl = resolveMessagesIngestUrl()
   if (!ingestUrl) return
@@ -370,6 +410,7 @@ export async function flushPersistQueues(): Promise<void> {
         logger.warn({ groupJid, status: res.status, body: body.slice(0, 200) }, 'Message ingest failed — requeueing')
         requeuePersistMessages(groupJid, messages)
       } else {
+        ackPersistQueue(groupJid)
         logger.info({ groupJid, count: messages.length }, 'Flushed group messages to AK')
       }
     } catch (err) {
@@ -451,6 +492,7 @@ async function handleInboundMessage(msg: proto.IWebMessageInfo): Promise<void> {
     }
     bufferGroupMessage(remoteJid, groupMessage)
     enqueuePersistMessage(remoteJid, groupMessage)
+    scheduleFastFlush()
     noteCapturedMessageId(messageId)
     onGroupMessage(remoteJid, trimmed)
     logger.info({ groupJid: remoteJid, messageId, senderName: groupMessage.senderName }, 'Buffered group message')
@@ -677,6 +719,7 @@ export function getStatus(): BridgeStatus {
     replyEnabled: config.replyEnabled,
     dmAllowlist: dmAllowlistSize(),
     watchedGroups: listEnabledGroupJids().length,
+    queueDepth: { dm: dmQueueDepth(), group: persistQueueDepth() },
     recentDisconnects: disconnectLog.recent(),
     decryptFailures10m: decryptFailures.count(Date.now()),
     needsRepair,

@@ -247,6 +247,47 @@ describe('DM summaries and commitments queue', () => {
     expect(ctx?.proposedCommitments).toHaveLength(0)
   })
 
+  it('a scoped scan reads only the requested people', async () => {
+    const db = getTestDb()
+    await enableCapture('p2')
+    const now = Date.now()
+    await ingestDmMessages(db, [
+      msg('s1', 'אשלח לך מחר', now - 60_000, true),
+      msg('s2', 'אחזור אליך מחר', now - 60_000, true, '972507654321@s.whatsapp.net'),
+    ])
+    const seen: string[] = []
+    const classify = async (msgs: { id: string; text: string; citable?: boolean }[]) => {
+      seen.push(...msgs.filter((m) => m.citable !== false).map((m) => m.id))
+      return []
+    }
+    const res = await scanDmCommitments(db, now, { classify, personIds: ['p2'] })
+    expect(res.people).toBe(1)
+    const rows = await db.select({ id: whatsappDmMessages.id, personId: whatsappDmMessages.personId }).from(whatsappDmMessages)
+    const ronIds = rows.filter((r) => r.personId === 'p2').map((r) => r.id)
+    expect(seen).toEqual(ronIds)
+    expect(await scanDmCommitments(db, now, { classify, personIds: [] })).toEqual({ people: 0, commitments: 0, proposed: [] })
+  })
+
+  it('reports only live messages to onLivePeople (not history sync, not backfill)', async () => {
+    const db = getTestDb()
+    await enableCapture('p2')
+    const now = Date.now()
+    const calls: string[][] = []
+    const onLivePeople = (ids: string[]) => calls.push(ids)
+
+    await ingestDmMessages(db, [{ ...msg('l1', 'old', now - 8 * 3_600_000) }], { onLivePeople, now })
+    await ingestDmMessages(db, [{ ...msg('l2', 'replayed', now - 1000), historySync: true }], { onLivePeople, now })
+    expect(calls).toEqual([])
+
+    await ingestDmMessages(
+      db,
+      [msg('l3', 'fresh from Dana', now - 1000), msg('l4', 'fresh from Ron', now - 1000, false, '972507654321@s.whatsapp.net')],
+      { onLivePeople, now },
+    )
+    expect(calls).toHaveLength(1)
+    expect([...calls[0]].sort()).toEqual(['p1', 'p2'])
+  })
+
   it('scans new promises into commitments without a summary, and does not repeat them', async () => {
     const db = getTestDb()
     const now = Date.now()

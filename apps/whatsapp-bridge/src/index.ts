@@ -1,7 +1,9 @@
 import { config } from './config.js'
 import { createServer } from './server.js'
 import { listEnabledGroupJids, loadPersistedGroupConfig } from './group-config.js'
-import { dmAllowlistSize, loadPersistedDmConfig } from './dm-capture.js'
+import { dmAllowlistSize, loadPersistedDmConfig, restoreDmQueue } from './dm-capture.js'
+import { restorePersistQueues } from './group-buffer.js'
+import { enableQueueSnapshots } from './queue-snapshot.js'
 import { startWhatsAppClient, startPersistFlushLoop } from './whatsapp-client.js'
 
 async function main(): Promise<void> {
@@ -31,6 +33,14 @@ async function main(): Promise<void> {
     )
   } else {
     console.log(`[whatsapp-bridge] Capture lists: groups=${watchedGroups}, dm=${dmAllowlist}`)
+  }
+
+  // Messages captured but not yet delivered before the last stop; snapshots start after the reload.
+  const restoredDm = restoreDmQueue()
+  const restoredGroup = restorePersistQueues()
+  enableQueueSnapshots()
+  if (restoredDm + restoredGroup > 0) {
+    console.log(`[whatsapp-bridge] Restored undelivered queue: dm=${restoredDm}, group=${restoredGroup}`)
   }
 
   void startWhatsAppClient()

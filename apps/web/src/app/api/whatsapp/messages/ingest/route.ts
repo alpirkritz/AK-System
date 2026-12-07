@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server'
 import { verifyWhatsAppBridgeAuth } from '@/lib/whatsapp-bot'
 import { getDb, whatsappGroups, whatsappMessages, eq, and, inArray } from '@ak-system/database'
 import { normalizeWhatsappTs, markSourceFailed, markSourceOk } from '@ak-system/api'
+import { scheduleGroupLiveScan } from '@/lib/whatsapp-live-scan'
 
 interface IngestMessage {
   id: string
@@ -101,5 +102,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   await markSourceOk(getDb(), 'whatsapp')
+
+  // Live messages (not history sync, not backfill) may wake the commitment scan; see whatsapp-live-scan.
+  const historyIds = new Set(messages.filter((m) => m?.historySync).map((m) => String(m.id)))
+  const liveCutoff = Date.now() - 6 * 3_600_000
+  const live = toInsert
+    .filter((m) => !historyIds.has(m.waMessageId) && m.ts >= liveCutoff)
+    .map((m) => ({ id: m.waMessageId, text: m.text, ts: m.ts }))
+  void scheduleGroupLiveScan(groupJid, live).catch((err) => console.error('[whatsapp/messages/ingest] live scan', err))
+
   return NextResponse.json({ ok: true, stored: rows.length })
 }

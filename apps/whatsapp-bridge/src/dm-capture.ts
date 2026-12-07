@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import pino from 'pino'
 import { configFilePath, resolveConfigFileForRead } from './config-store.js'
 import { bareUserJid } from './self-chat.js'
+import { createSnapshotWriter, readQueueSnapshot } from './queue-snapshot.js'
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' })
 
@@ -229,6 +230,11 @@ export function resolveCapturedDm(
   return null
 }
 
+const DM_QUEUE_FILE = 'queue-dm.json'
+/** Drained for a flush that AK has not acknowledged yet — still part of the snapshot. */
+let dmInflight: DmQueuedMessage[] = []
+const scheduleDmSnapshot = createSnapshotWriter(DM_QUEUE_FILE, () => [...dmInflight, ...queue])
+
 export function enqueueDmMessage(message: DmQueuedMessage): void {
   if (queuedIds.has(message.id)) return
   queuedIds.add(message.id)
@@ -236,14 +242,38 @@ export function enqueueDmMessage(message: DmQueuedMessage): void {
   if (queue.length > MAX_QUEUE) {
     for (const dropped of queue.splice(0, queue.length - MAX_QUEUE)) queuedIds.delete(dropped.id)
   }
+  scheduleDmSnapshot()
+}
+
+/** AK acknowledged a delivery: persist what is still waiting (drained messages are now gone for good). */
+export function ackDmQueue(): void {
+  dmInflight = []
+  scheduleDmSnapshot()
+}
+
+/** Reload messages that were queued but not delivered before the last stop. Call before snapshots are enabled. */
+export function restoreDmQueue(): number {
+  const saved = readQueueSnapshot<DmQueuedMessage[]>(DM_QUEUE_FILE)
+  if (!Array.isArray(saved)) return 0
+  const before = queue.length
+  for (const m of saved) {
+    if (m && typeof m.id === 'string' && typeof m.jid === 'string') enqueueDmMessage(m)
+  }
+  return queue.length - before
+}
+
+export function dmQueueDepth(): number {
+  return queue.length + dmInflight.length
 }
 
 export function drainDmQueue(): DmQueuedMessage[] {
   const out = queue.splice(0, queue.length)
   queuedIds.clear()
+  dmInflight = out
   return out
 }
 
 export function requeueDmMessages(messages: DmQueuedMessage[]): void {
+  dmInflight = []
   for (const m of messages) enqueueDmMessage(m)
 }
