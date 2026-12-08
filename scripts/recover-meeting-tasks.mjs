@@ -31,6 +31,14 @@ const cutoff = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 1
 
 const self = db.prepare("select id from people where id like 'p_me_%' limit 1").get()
 const alive = new Set(db.prepare('select id from tasks').pluck().all())
+// A merged or deleted person / project / world must not block the insert: fall back to none.
+const exists = (table) => {
+  const ids = new Set(db.prepare(`select id from ${table}`).pluck().all())
+  return (id) => (id && ids.has(id) ? id : null)
+}
+const personOk = exists('people')
+const projectOk = exists('projects')
+const workspaceOk = exists('workspaces')
 const analyses = db
   .prepare(
     `select a.id, a.meeting_id, a.action_items_json, m.title, m.date, m.project_id, m.workspace_id
@@ -67,8 +75,8 @@ const run = db.transaction(() => {
       if (!apply) continue
       const now = new Date().toISOString()
       const id = 't' + Date.now() + randomBytes(3).toString('hex').slice(0, 5)
-      const assignee = item.personId ?? self?.id ?? null
-      insertTask.run(id, item.content, a.meeting_id, a.project_id, assignee, a.date, a.workspace_id, now, now)
+      const assignee = personOk(item.personId) ?? self?.id ?? null
+      insertTask.run(id, item.content, a.meeting_id, projectOk(a.project_id), assignee, a.date, workspaceOk(a.workspace_id), now, now)
       if (item.commitmentId) linkCommitment.run(id, now, item.commitmentId)
       item.taskId = id
       alive.add(id)
