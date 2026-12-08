@@ -5,7 +5,7 @@
  * goes through here so the meeting page and התחייבויות always agree.
  */
 import { and, desc, eq, inArray } from 'drizzle-orm'
-import { commitments, meetingAnalyses, type getDb } from '@ak-system/database'
+import { commitments, meetingAnalyses, tasks, type getDb } from '@ak-system/database'
 
 type Db = ReturnType<typeof getDb>
 
@@ -89,6 +89,22 @@ export async function linkAnalysisItems(
   const items = parseItems(analysis.actionItemsJson)
   if (items.length === 0) return { linked: 0, actionItemsJson: analysis.actionItemsJson }
 
+  // An item whose task no longer exists must not claim one (and must not be written onto a
+  // commitment, which would break its task_id foreign key): it goes back to "create a task".
+  let changed = false
+  const claimed = [...new Set(items.map((i) => i.taskId).filter((id): id is string => !!id))]
+  if (claimed.length > 0) {
+    const alive = new Set(
+      (await db.select({ id: tasks.id }).from(tasks).where(inArray(tasks.id, claimed))).map((r) => r.id),
+    )
+    for (const item of items) {
+      if (item.taskId && !alive.has(item.taskId)) {
+        delete item.taskId
+        changed = true
+      }
+    }
+  }
+
   const rows = await db
     .select({ id: commitments.id, content: commitments.content, status: commitments.status, taskId: commitments.taskId, createdAt: commitments.createdAt })
     .from(commitments)
@@ -97,7 +113,6 @@ export async function linkAnalysisItems(
   const byId = new Map(rows.map((r) => [r.id, r]))
   const taken = new Set(items.map((i) => i.commitmentId).filter((id): id is string => !!id && byId.has(id)))
 
-  let changed = false
   let linked = 0
   const now = new Date().toISOString()
   for (const item of items) {

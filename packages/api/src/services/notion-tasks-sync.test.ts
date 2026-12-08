@@ -412,6 +412,36 @@ describe('syncNotionTasks', () => {
     expect(remaining).toHaveLength(4)
   })
 
+  it('never prunes a task created in ARO, even when its Notion page stops matching', async () => {
+    seedFixtures()
+    await syncNotionTasks({ windowDays: 60 })
+    const db = getDb()
+    // task1 stands in for a task made in the app and pushed to Notion (its id is not `t_notion_…`).
+    const [pulled] = await db.select().from(tasks).where(eq(tasks.title, 'My task'))
+    await db.update(tasks).set({ id: 'tLocalMeeting1' }).where(eq(tasks.id, pulled.id))
+
+    // The page now has no assignee we know: a pulled row would be pruned, a local one must stay.
+    taskPages = taskPages.map((p) =>
+      p.id === 'task1' ? { id: 'task1', properties: { Name: titleProp('My task') } } : p,
+    )
+    const second = await syncNotionTasks({ windowDays: 60 })
+
+    expect(second.tasksPruned).toBe(0)
+    const kept = await db.select().from(tasks).where(eq(tasks.id, 'tLocalMeeting1'))
+    expect(kept).toHaveLength(1)
+  })
+
+  it('still prunes a pulled task that no longer matches', async () => {
+    seedFixtures()
+    await syncNotionTasks({ windowDays: 60 })
+    taskPages = taskPages.map((p) =>
+      p.id === 'task1' ? { id: 'task1', properties: { Name: titleProp('My task') } } : p,
+    )
+    const second = await syncNotionTasks({ windowDays: 60 })
+    expect(second.tasksPruned).toBe(1)
+    expect(await getDb().select().from(tasks).where(eq(tasks.title, 'My task'))).toHaveLength(0)
+  })
+
   it('dryRun computes counts without writing', async () => {
     seedFixtures()
     const res = await syncNotionTasks({ windowDays: 60, dryRun: true })

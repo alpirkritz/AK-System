@@ -1356,6 +1356,10 @@ export async function syncNotionTasks(
   // fetched, so they are left untouched.
   const toPrune: string[] = []
   for (const [pageId, taskId] of taskIdByPage) {
+    // Only rows the pull itself created are ever pruned. A task made in ARO is Alpir's own, even
+    // when it was pushed to Notion: a page that fails the assignee filter must not delete it
+    // (docs/specs/meeting-tasks-local-first.md).
+    if (!taskId.startsWith('t_notion_')) continue
     if (fetchedPageIds.has(pageId) && !keptPageIds.has(pageId)) toPrune.push(taskId)
   }
   if (toPrune.length > 0) {

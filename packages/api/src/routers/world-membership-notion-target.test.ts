@@ -97,15 +97,15 @@ describe('tasks.create — world, sub-world and the sync switch', () => {
     expect(task.notionPageId).toBe('page-1')
   })
 
-  it('an omitted switch follows the destination default, and an explicit false overrides it', async () => {
+  it('an omitted switch never pushes, whatever the destination default says; only an explicit true does', async () => {
     const { caller, daz, mgmt, eng } = await seedDaz()
     await caller.workspaces.update({ id: mgmt.id, pushDefault: true })
 
-    const byDefault = await caller.tasks.create({ title: 'ברירת מחדל', workspaceId: daz.id, subWorldId: mgmt.id })
-    const noDefault = await caller.tasks.create({ title: 'בלי ברירת מחדל', workspaceId: daz.id, subWorldId: eng.id })
+    const omitted = await caller.tasks.create({ title: 'בלי מתג', workspaceId: daz.id, subWorldId: mgmt.id })
+    const explicit = await caller.tasks.create({ title: 'במפורש', workspaceId: daz.id, subWorldId: eng.id, syncToNotion: true })
 
-    expect(byDefault.syncToNotion).toBe(true)
-    expect(noDefault.syncToNotion).toBe(false)
+    expect(omitted.syncToNotion).toBe(false)
+    expect(explicit.syncToNotion).toBe(true)
     expect(createNotionTask).toHaveBeenCalledTimes(1)
   })
 

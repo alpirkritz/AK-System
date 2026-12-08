@@ -270,10 +270,11 @@ describe('meetings router — analyzeTranscript & getAnalysis', () => {
       updatedAt: new Date().toISOString(),
     })
 
-    // Link first action item
+    // Link first action item (the task must exist: a dangling taskId is dropped on read)
+    const task = await caller.tasks.create({ title: 'פעולה ראשונה' })
     const result = await caller.meetings.linkActionItemTasks({
       analysisId,
-      links: [{ actionItemIndex: 0, taskId: 't_123' }],
+      links: [{ actionItemIndex: 0, taskId: task.id }],
     })
 
     expect(result.linked).toBe(1)
@@ -281,7 +282,7 @@ describe('meetings router — analyzeTranscript & getAnalysis', () => {
     // Verify analysis was updated
     const analysis = await caller.meetings.getAnalysis({ meetingId: meeting.id })
     expect(analysis).not.toBeNull()
-    expect(analysis!.actionItems[0].taskId).toBe('t_123')
+    expect(analysis!.actionItems[0].taskId).toBe(task.id)
     expect(analysis!.actionItems[1].taskId).toBeUndefined()
   })
 
@@ -311,20 +312,22 @@ describe('meetings router — analyzeTranscript & getAnalysis', () => {
       updatedAt: new Date().toISOString(),
     })
 
+    const taskA = await caller.tasks.create({ title: 'A' })
+    const taskC = await caller.tasks.create({ title: 'C' })
     const result = await caller.meetings.linkActionItemTasks({
       analysisId,
       links: [
-        { actionItemIndex: 0, taskId: 't_a' },
-        { actionItemIndex: 2, taskId: 't_c' },
+        { actionItemIndex: 0, taskId: taskA.id },
+        { actionItemIndex: 2, taskId: taskC.id },
       ],
     })
 
     expect(result.linked).toBe(2)
 
     const analysis = await caller.meetings.getAnalysis({ meetingId: meeting.id })
-    expect(analysis!.actionItems[0].taskId).toBe('t_a')
+    expect(analysis!.actionItems[0].taskId).toBe(taskA.id)
     expect(analysis!.actionItems[1].taskId).toBeUndefined()
-    expect(analysis!.actionItems[2].taskId).toBe('t_c')
+    expect(analysis!.actionItems[2].taskId).toBe(taskC.id)
   })
 
   it('rejects invalid action item index', async () => {

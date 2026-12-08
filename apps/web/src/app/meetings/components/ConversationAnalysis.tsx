@@ -22,6 +22,8 @@ interface ConversationAnalysisProps {
 export function ConversationAnalysis({ meetingId }: ConversationAnalysisProps) {
   const [taskModalOpen, setTaskModalOpen] = useState(false)
   const [batchModalOpen, setBatchModalOpen] = useState(false)
+  // The task an action item already produced, opened for editing from the item itself.
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
   const [selectedActionIndex, setSelectedActionIndex] = useState<number | null>(null)
   const [linkIndex, setLinkIndex] = useState<number | null>(null)
   const [linkQuery, setLinkQuery] = useState('')
@@ -593,8 +595,11 @@ export function ConversationAnalysis({ meetingId }: ConversationAnalysisProps) {
                     </button>
                   ) : (
                     <button
-                      disabled
-                      className="px-3 py-1 bg-teal-500/20 text-teal-600 dark:text-teal-400 rounded text-xs font-medium flex-shrink-0 cursor-not-allowed"
+                      type="button"
+                      onClick={() => item.taskId && setEditingTaskId(item.taskId)}
+                      title="פתח את המשימה"
+                      data-testid="analysis-action-open-task"
+                      className="px-3 py-1 bg-teal-500/20 hover:bg-teal-500/30 text-teal-600 dark:text-teal-400 rounded text-xs font-medium flex-shrink-0 cursor-pointer transition-colors"
                     >
                       משימה נוצרה
                     </button>
@@ -630,6 +635,21 @@ export function ConversationAnalysis({ meetingId }: ConversationAnalysisProps) {
           projects={projects}
           workspaces={workspaces}
           onCreated={handleTaskCreated}
+        />
+      )}
+
+      {editingTaskId && (
+        <TaskModal
+          open
+          onClose={() => setEditingTaskId(null)}
+          editingTaskId={editingTaskId}
+          meetingId={meetingId}
+          projectId={meeting?.projectId ?? null}
+          workspaceId={null}
+          people={people}
+          meetings={meetings}
+          projects={projects}
+          workspaces={workspaces}
         />
       )}
 

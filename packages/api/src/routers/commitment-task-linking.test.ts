@@ -134,4 +134,18 @@ describe('commitment-task-linking', () => {
     expect(analysis?.actionItems[0]).toMatchObject({ commitmentId: c.id, taskId: 't-old' })
     expect((await itemsOf(analysisId))[0].taskId).toBe('t-old')
   })
+
+  it('drops a taskId whose task no longer exists instead of failing', async () => {
+    const analysisId = await seed([{ content: 'Ron sends the invoice', owner: 'Ron' }])
+    const db = getTestDb()
+    const items = await itemsOf(analysisId)
+    items[0].taskId = 'tGone'
+    await db.update(meetingAnalyses).set({ actionItemsJson: JSON.stringify(items) }).where(eq(meetingAnalyses.id, analysisId))
+
+    const { linkAnalysisItems } = await import('../services/action-item-link')
+    const healed = await linkAnalysisItems(db, analysisId)
+
+    expect(JSON.parse(healed.actionItemsJson ?? '[]')[0].taskId).toBeUndefined()
+    expect((await itemsOf(analysisId))[0].taskId).toBeUndefined()
+  })
 })

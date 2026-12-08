@@ -13,7 +13,6 @@ import {
 import {
   normalizeTaskScope,
   destinationId,
-  pushDefaultFor,
   pushLocalTaskToNotion,
 } from '../services/task-sync-target'
 import { resolveTaskOrigin } from '../services/task-origin'
@@ -63,7 +62,7 @@ const createInput = z.object({
   projectId: z.string().nullable().optional(),
   workspaceId: z.string().nullable().optional(),
   subWorldId: z.string().nullable().optional(),
-  /** Omitted = the destination's default (push_default); explicit false = ARO only. */
+  /** Omitted or false = ARO only; true = also create the page in the destination's Notion board. */
   syncToNotion: z.boolean().optional(),
   assigneeId: z.string().nullable().optional(),
   dueDate: z.string().nullable().optional(),
@@ -218,7 +217,8 @@ export const tasksRouter = router({
     // already committed and never rolled back: a failed push leaves an ordinary local task.
     let notionSync: CreateResult | null = null
     const destination = destinationId(scope)
-    const wantsSync = input.syncToNotion ?? (await pushDefaultFor(ctx.db, destination))
+    // Local first: a task goes to Notion only when the caller asked for it explicitly.
+    const wantsSync = input.syncToNotion === true
     if (wantsSync && destination && row) {
       notionSync = await pushLocalTaskToNotion(ctx.db, row, destination)
       if (notionSync?.ok) {
