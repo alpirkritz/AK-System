@@ -256,6 +256,14 @@ export const NOTIFICATION_TYPES: NotificationTypeDef[] = [
     defaultChannels: { push: false },
   },
   {
+    id: 'gcp_cost_watch',
+    category: 'cron',
+    label: 'עלויות GCP — סיכום יומי',
+    description: 'עלות GCP של אתמול (ברוטו ונטו), עם 🔴 כשיש חריגה — הודעה אחת ביום בבוקר',
+    availableChannels: ALL_CHANNELS,
+    schedulable: false,
+  },
+  {
     id: 'hugo_reply',
     category: 'hugo',
     label: 'תשובות הוגו',

@@ -105,6 +105,16 @@ export {
   type GroupRulePayload,
 } from './services/whatsapp-bridge-client'
 export {
+  runGcpCostWatch,
+  createLiveGcpCostListRows,
+  evaluateCosts,
+  evaluateWithContinuity,
+  formatMessage as formatGcpCostMessage,
+  GCP_COST_NOTIFICATION_TYPE_ID,
+  resolveGcpCostGroupJid,
+  type GcpCostWatchResult,
+} from './services/gcp-cost-watch'
+export {
   runReleaseNotesListener,
   createLiveReleaseNotesDeps,
   createLiveMonitoringDeps,

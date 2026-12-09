@@ -29,6 +29,10 @@ SHELL=/bin/bash
 # Notion monitoring alerts → WhatsApp "monitoring" (every 5 min; draft mode until WhatsApp channel enabled)
 */5 * * * * curl -sf -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/notion-monitoring >/dev/null 2>&1
 
+# GCP daily cost digest + anomaly flag — once a day at 07:30 UTC (09:30 IST winter / 10:30 summer), after the
+# Notion cost DB has synced. 08:30 UTC is a retry only: the route skips it when the digest was already sent.
+30 7,8 * * * curl -sf -X POST -H "Authorization: Bearer __CRON_SECRET__" __APP_URL__/api/cron/gcp-cost-watch >/dev/null 2>&1
+
 # Transcript analysis safety net — catches meetings that ended in the last 30 min
 # with a transcript already synced but no analysis yet (belt-and-suspenders for
 # the notion-sync auto-trigger above) — every 10 min
