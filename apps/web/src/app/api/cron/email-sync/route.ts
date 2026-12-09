@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
 import { markSourceFailed, markSourceOk, syncEmailThreads } from '@ak-system/api'
-import { createNotification } from '@/lib/notification-store'
+import { notifyCommitments } from '@/lib/commitment-notify'
 import { hasPositiveCount, reindexHarnessScopes } from '@/lib/harness-incremental'
 
 /**
@@ -29,11 +29,9 @@ async function run(request: NextRequest): Promise<NextResponse> {
     const result = await syncEmailThreads(getDb())
     for (const e of result.accountErrors) console.warn('[cron/email-sync] account skipped:', e.account, e.error)
     if (result.commitments > 0) {
-      await createNotification({
+      await notifyCommitments({
         title: result.commitments === 1 ? 'התחייבות חדשה מאימייל' : `${result.commitments} התחייבויות חדשות מאימייל`,
         body: 'עבור עליהן ואשר מה נכנס למשימות.',
-        url: '/commitments',
-        type: 'system',
       })
     }
     await reindexHarnessScopes(['email'], hasPositiveCount(result))

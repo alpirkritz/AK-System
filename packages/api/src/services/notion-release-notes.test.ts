@@ -5,6 +5,7 @@ import {
   composeMonitoringMessage,
   composeReleaseMessage,
   monitoringTypeIdForEnv,
+  releaseNotesTypeIdForEnv,
   releaseEnv,
   renderBlocks,
   runReleaseNotesListener,
@@ -259,6 +260,12 @@ describe('notion monitoring listener', () => {
     expect(monitoringTypeIdForEnv(releaseEnv(alert('b', 'x', 'Prod')))).toBe('notion_monitoring_prod')
     expect(monitoringTypeIdForEnv(releaseEnv(alert('c', 'x', 'Staging')))).toBe('notion_monitoring_prod')
     expect(monitoringTypeIdForEnv(releaseEnv(alert('d', 'x', null)))).toBe('notion_monitoring_prod')
+  })
+
+  it('release notes pick their type from Env too: DEV → dev, everything else keeps the original id', () => {
+    expect(releaseNotesTypeIdForEnv(releaseEnv(alert('a', 'x', 'Dev')))).toBe('notion_release_notes_dev')
+    expect(releaseNotesTypeIdForEnv(releaseEnv(alert('b', 'x', 'Prod')))).toBe('notion_release_notes')
+    expect(releaseNotesTypeIdForEnv(releaseEnv(alert('c', 'x', null)))).toBe('notion_release_notes')
   })
 
   it('applies channel settings per page: a DEV alert can be WhatsApp-off while PROD is on', async () => {

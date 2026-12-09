@@ -16,7 +16,14 @@ import { findNotionAccountToken } from './notion-tasks-sync'
 import { resolveNotificationChannels } from './notification-preferences'
 import { isBridgeConfigured, sendBridgeGroupText } from './whatsapp-bridge-client'
 
+/** Prod release notes keep the original type id so the owner's saved channel settings carry over. */
 export const RELEASE_NOTES_NOTIFICATION_TYPE_ID = 'notion_release_notes'
+export const RELEASE_NOTES_DEV_NOTIFICATION_TYPE_ID = 'notion_release_notes_dev'
+
+/** Which notification type a release uses: Env DEV → dev, everything else (PROD, staging, empty) → prod. */
+export function releaseNotesTypeIdForEnv(env: { label: string } | null | undefined): string {
+  return env?.label === 'DEV' ? RELEASE_NOTES_DEV_NOTIFICATION_TYPE_ID : RELEASE_NOTES_NOTIFICATION_TYPE_ID
+}
 export const RELEASE_NOTES_NOTION_ACCOUNT_LABEL = 'DAZ'
 export const RELEASE_NOTES_DEFAULT_DATABASE_ID = 'da65ad6281c04fac8611638650120899'
 export const RELEASE_NOTES_MAX_ATTEMPTS = 5
@@ -348,7 +355,7 @@ export function createLiveReleaseNotesDeps(): ReleaseNotesDeps {
     databaseId: resolveReleaseNotesDatabaseId(),
     groupJid: process.env.RELEASE_NOTES_WHATSAPP_GROUP_JID?.trim(),
     groupJidEnv: 'RELEASE_NOTES_WHATSAPP_GROUP_JID',
-    notificationTypeId: () => RELEASE_NOTES_NOTIFICATION_TYPE_ID,
+    notificationTypeId: (page) => releaseNotesTypeIdForEnv(releaseEnv(page)),
   })
 }
 

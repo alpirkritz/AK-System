@@ -10,7 +10,7 @@ import {
   type DebouncedRunner,
   type ProposedCommitmentLabel,
 } from '@ak-system/api'
-import { createNotification } from '@/lib/notification-store'
+import { notifyCommitments } from '@/lib/commitment-notify'
 import { hasPositiveCount, reindexHarnessScopes } from '@/lib/harness-incremental'
 
 /**
@@ -46,7 +46,7 @@ async function notifyProposed(proposed: ProposedCommitmentLabel[]): Promise<void
   const fresh = freshCommitments(proposed)
   if (fresh.length === 0) return
   const { title, body } = buildCommitmentNotification(fresh)
-  await createNotification({ title, body, url: '/commitments', type: 'system' })
+  await notifyCommitments({ title, body })
 }
 
 function state(): LiveScanState {

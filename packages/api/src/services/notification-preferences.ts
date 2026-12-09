@@ -203,15 +203,26 @@ export const NOTIFICATION_TYPES: NotificationTypeDef[] = [
     // in Settings — never auto-enabled just because a preference row is saved.
     defaultChannels: { whatsapp: false },
   },
+  // Release notes are split by environment like monitoring, so Dev can go to WhatsApp only while
+  // Prod also pushes to the app (docs/specs/release-env-and-commitment-notifications.md).
   {
     id: 'notion_release_notes',
     category: 'agent',
-    label: 'Release notes — קבוצת טכני',
-    description: 'הודעת release notes לקבוצת "טכני" על כל רשומה חדשה בטבלת הדיפלוי ב-Notion',
+    label: '🔴 Release notes — Prod (קבוצת טכני)',
+    description: 'הודעת release notes לקבוצת "טכני" על רשומה חדשה בטבלת הדיפלוי ב-Notion (גם כשהסביבה ריקה או לא מוכרת)',
     availableChannels: ALL_CHANNELS,
     schedulable: false,
     // Draft-mode rollout: in-app/push only until WhatsApp is switched on in Settings.
     defaultChannels: { whatsapp: false },
+  },
+  {
+    id: 'notion_release_notes_dev',
+    category: 'agent',
+    label: '🟢 Release notes — Dev (קבוצת טכני)',
+    description: 'release notes מסביבת Dev — לקבוצת "טכני"; כברירת מחדל בלי פוש באפליקציה',
+    availableChannels: ALL_CHANNELS,
+    schedulable: false,
+    defaultChannels: { whatsapp: true, push: false, telegram: false },
   },
   // Monitoring alerts are split by environment so each can be routed on its own in Settings
   // (docs/specs/notion-monitoring-listener.md). The listener picks the type from the record's Env.
@@ -232,6 +243,17 @@ export const NOTIFICATION_TYPES: NotificationTypeDef[] = [
     availableChannels: ALL_CHANNELS,
     schedulable: false,
     defaultChannels: { whatsapp: true, push: false, telegram: false },
+  },
+  // Proposed commitments (WhatsApp / Slack / email scans). Used to be an unconditional in-app row;
+  // now "enabled" gates the in-app row and "push" the phone push. Push is off by default (noise).
+  {
+    id: 'commitment_proposed',
+    category: 'cron',
+    label: 'התחייבויות חדשות שזוהו',
+    description: 'כשנמצאות התחייבויות חדשות בוואטסאפ / סלאק / אימייל. כיבוי = בלי התראה בכלל (הן עדיין מופיעות בדף ההתחייבויות); פוש = גם התראה למכשיר',
+    availableChannels: ['push'],
+    schedulable: false,
+    defaultChannels: { push: false },
   },
   {
     id: 'hugo_reply',

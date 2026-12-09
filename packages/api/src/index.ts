@@ -114,6 +114,8 @@ export {
   monitoringTypeIdForEnv,
   composeReleaseMessage,
   RELEASE_NOTES_NOTIFICATION_TYPE_ID,
+  RELEASE_NOTES_DEV_NOTIFICATION_TYPE_ID,
+  releaseNotesTypeIdForEnv,
   type ReleaseNotesResult,
   type ReleaseEnv,
 } from './services/notion-release-notes'

@@ -4,7 +4,7 @@ import {
   isAgentEnabled,
   markAgentRan,
   monitoringTypeIdForEnv,
-  RELEASE_NOTES_NOTIFICATION_TYPE_ID,
+  releaseNotesTypeIdForEnv,
   runReleaseNotesListener,
 } from '@ak-system/api'
 import type { ReleaseEnv } from '@ak-system/api'
@@ -41,7 +41,7 @@ export async function runReleaseNotesAgent(opts?: { force?: boolean }): Promise<
   return runListenerAgent(
     {
       agentId: RELEASE_NOTES_AGENT_ID,
-      typeId: () => RELEASE_NOTES_NOTIFICATION_TYPE_ID,
+      typeId: (a) => releaseNotesTypeIdForEnv(a.env),
       groupLabel: 'טכני',
       title: (a) => `Release notes — ${a.title}`,
       deps: createLiveReleaseNotesDeps,

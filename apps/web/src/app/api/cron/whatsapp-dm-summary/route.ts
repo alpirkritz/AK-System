@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
 import { buildCommitmentNotification, summarizeDmChats } from '@ak-system/api'
-import { createNotification } from '@/lib/notification-store'
+import { notifyCommitments } from '@/lib/commitment-notify'
 
 /**
  * Cron: nightly summary of allowlisted WhatsApp 1:1 chats. Proposes commitments for review at
@@ -28,7 +28,7 @@ async function run(request: NextRequest): Promise<NextResponse> {
     const result = await summarizeDmChats(getDb())
     if (result.proposed.length > 0) {
       const { title, body } = buildCommitmentNotification(result.proposed)
-      await createNotification({ title, body, url: '/commitments', type: 'system' })
+      await notifyCommitments({ title, body })
     }
     return NextResponse.json({ ok: true, ...result })
   } catch (err) {

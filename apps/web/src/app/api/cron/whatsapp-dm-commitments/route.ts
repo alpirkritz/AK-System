@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@ak-system/database'
 import { buildCommitmentNotification, freshCommitments, scanDmCommitments } from '@ak-system/api'
-import { createNotification } from '@/lib/notification-store'
+import { notifyCommitments } from '@/lib/commitment-notify'
 import { withDmScanLock } from '@/lib/whatsapp-live-scan'
 import { hasPositiveCount, reindexHarnessScopes } from '@/lib/harness-incremental'
 
@@ -32,7 +32,7 @@ async function run(request: NextRequest): Promise<NextResponse> {
     const fresh = freshCommitments(result.proposed)
     if (fresh.length > 0) {
       const { title, body } = buildCommitmentNotification(fresh)
-      await createNotification({ title, body, url: '/commitments', type: 'system' })
+      await notifyCommitments({ title, body })
     }
     await reindexHarnessScopes(['commitments'], hasPositiveCount(result))
     return NextResponse.json({ ok: true, ...result })
