@@ -209,7 +209,9 @@ export function AgentConfigPanel({ agentId }: AgentConfigPanelProps) {
   const showDedupeNote = enabled && times.length > 0 && events.length > 0
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 space-y-6" data-testid="agent-config-panel">
+    // No own scroll/flex-1: the manage page already scrolls this tab, and as a shrinkable
+    // overflow child it was squeezed to a sliver by the rules panel below it, hiding the schedule.
+    <div className="shrink-0 p-4 space-y-6" data-testid="agent-config-panel">
       {status && (
         <div
           role="status"

@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { getDb, notionReleaseSeen } from '@ak-system/database'
 import { eq } from 'drizzle-orm'
 import {
+  composeMonitoringMessage,
   composeReleaseMessage,
+  monitoringTypeIdForEnv,
   releaseEnv,
   renderBlocks,
   runReleaseNotesListener,
@@ -161,5 +163,152 @@ describe('notion release notes listener', () => {
     const res = await runReleaseNotesListener({ ...deps, listPages: async () => { throw new Error('Notion 404') } })
     expect(res.ok).toBe(false)
     expect(res.error).toContain('Notion 404')
+  })
+})
+
+describe('notion monitoring listener', () => {
+  const MARKER = '__baseline__:monitoring'
+
+  function alert(id: string, name: string, env: string | null, extra: ReleasePage['properties'] = {}): ReleasePage {
+    return {
+      id,
+      createdTime: '2026-12-09T08:00:00.000Z',
+      url: `https://notion.so/${id}`,
+      properties: {
+        Name: { type: 'title', title: rt(name) },
+        Date: { type: 'date', date: { start: '2026-12-09' } },
+        Services: { type: 'rich_text', rich_text: rt('api') },
+        'Schema changes': { type: 'checkbox', checkbox: false },
+        Env: { type: 'select', select: env ? { name: env } : null },
+        ...extra,
+      },
+    }
+  }
+
+  function monitoringDeps(pages: ReleasePage[], opts: { whatsapp?: boolean; sendOk?: boolean } = {}) {
+    const send = vi.fn(async () => (opts.sendOk === false ? { ok: false, error: 'bridge down' } : { ok: true }))
+    const state = { pages }
+    return {
+      state,
+      send,
+      deps: {
+        listPages: async () => state.pages,
+        fetchBody: async () => 'פירוט ההתראה',
+        send,
+        compose: composeMonitoringMessage,
+        baselineMarkerId: MARKER,
+        channels: async () => ({ enabled: true, whatsapp: opts.whatsapp ?? true }),
+        now: () => new Date('2026-12-09T12:00:00.000Z'),
+      },
+    }
+  }
+
+  beforeEach(async () => {
+    await getDb().delete(notionReleaseSeen)
+  })
+
+  it('header shows 🔴 PROD / 🟢 DEV from the Env column', () => {
+    expect(composeMonitoringMessage(alert('p', 'CPU high', 'Prod'), '')).toContain('*🔴 Monitoring Alert — PROD — CPU high*')
+    expect(composeMonitoringMessage(alert('d', 'CPU high', 'Dev'), '')).toContain('*🟢 Monitoring Alert — DEV — CPU high*')
+  })
+
+  it('falls back to a neutral header when Env is empty or missing, and never drops the message', () => {
+    expect(composeMonitoringMessage(alert('n', 'Disk full', null), '')).toContain('*🚨 Monitoring Alert — Disk full*')
+    const noEnv = alert('m', 'Disk full', null)
+    delete noEnv.properties.Env
+    expect(composeMonitoringMessage(noEnv, '')).toContain('*🚨 Monitoring Alert — Disk full*')
+  })
+
+  it('renders other populated properties and body, but not Env twice', () => {
+    const msg = composeMonitoringMessage(
+      alert('x', 'DB down', 'Prod', { 'Schema changes': { type: 'checkbox', checkbox: true } }),
+      '*פרטים*\n• שירות לא מגיב',
+    )
+    expect(msg).toContain('📅 09/12/2026')
+    expect(msg).toContain('• Services: api')
+    expect(msg).toContain('• Schema changes: כן')
+    expect(msg).not.toContain('• Env')
+    expect(msg).toContain('• שירות לא מגיב')
+    expect(msg).toContain('https://notion.so/x')
+  })
+
+  it('has its own baseline: monitoring baselines even after release notes already did', async () => {
+    const rel = makeDeps([page('r1', 'old release')])
+    await runReleaseNotesListener(rel.deps)
+
+    const mon = monitoringDeps([alert('a1', 'old alert', 'Prod')])
+    const first = await runReleaseNotesListener(mon.deps)
+    expect(first.baselined).toBe(1)
+    expect(mon.send).not.toHaveBeenCalled()
+
+    mon.state.pages = [alert('a1', 'old alert', 'Prod'), alert('a2', 'new alert', 'Dev')]
+    const second = await runReleaseNotesListener(mon.deps)
+    expect(second.announcements.map((a) => a.status)).toEqual(['sent'])
+    expect(second.announcements[0].message).toContain('Monitoring Alert — DEV — new alert')
+    expect(mon.send).toHaveBeenCalledTimes(1)
+    const third = await runReleaseNotesListener(mon.deps)
+    expect(third.announcements).toEqual([])
+
+    // the release-notes source is untouched by monitoring rows
+    const rows = await getDb().select().from(notionReleaseSeen)
+    expect(rows.map((r) => r.pageId)).toEqual(expect.arrayContaining(['__baseline__', MARKER]))
+  })
+
+  it('picks the notification type (channel settings) from Env: DEV → dev, everything else → prod', () => {
+    expect(monitoringTypeIdForEnv(releaseEnv(alert('a', 'x', 'Dev')))).toBe('notion_monitoring_dev')
+    expect(monitoringTypeIdForEnv(releaseEnv(alert('b', 'x', 'Prod')))).toBe('notion_monitoring_prod')
+    expect(monitoringTypeIdForEnv(releaseEnv(alert('c', 'x', 'Staging')))).toBe('notion_monitoring_prod')
+    expect(monitoringTypeIdForEnv(releaseEnv(alert('d', 'x', null)))).toBe('notion_monitoring_prod')
+  })
+
+  it('applies channel settings per page: a DEV alert can be WhatsApp-off while PROD is on', async () => {
+    const m = monitoringDeps([])
+    const channels = vi.fn(async (p: ReleasePage) =>
+      monitoringTypeIdForEnv(releaseEnv(p)) === 'notion_monitoring_dev'
+        ? { enabled: true, whatsapp: false }
+        : { enabled: true, whatsapp: true },
+    )
+    const deps = { ...m.deps, channels }
+    await runReleaseNotesListener(deps)
+    m.state.pages = [alert('d1', 'dev one', 'Dev'), alert('p1', 'prod one', 'Prod')]
+    const res = await runReleaseNotesListener(deps)
+    const by = Object.fromEntries(res.announcements.map((a) => [a.pageId, a.status]))
+    expect(by).toEqual({ d1: 'drafted', p1: 'sent' })
+    expect(m.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('a type switched off in Settings leaves its pages untouched until re-enabled', async () => {
+    const m = monitoringDeps([])
+    let devEnabled = false
+    const deps = {
+      ...m.deps,
+      channels: async (p: ReleasePage) =>
+        monitoringTypeIdForEnv(releaseEnv(p)) === 'notion_monitoring_dev'
+          ? { enabled: devEnabled, whatsapp: true }
+          : { enabled: true, whatsapp: true },
+    }
+    await runReleaseNotesListener(deps)
+    m.state.pages = [alert('d1', 'dev one', 'Dev')]
+    expect((await runReleaseNotesListener(deps)).announcements).toEqual([])
+    devEnabled = true
+    expect((await runReleaseNotesListener(deps)).announcements.map((a) => a.status)).toEqual(['sent'])
+  })
+
+  it('draft mode never calls the bridge; failures retry then mark failed', async () => {
+    const draft = monitoringDeps([], { whatsapp: false })
+    await runReleaseNotesListener(draft.deps)
+    draft.state.pages = [alert('a', 'x', 'Prod')]
+    const res = await runReleaseNotesListener(draft.deps)
+    expect(res.announcements[0].status).toBe('drafted')
+    expect(draft.send).not.toHaveBeenCalled()
+
+    await getDb().delete(notionReleaseSeen)
+    const bad = monitoringDeps([], { sendOk: false })
+    await runReleaseNotesListener(bad.deps)
+    bad.state.pages = [alert('b', 'y', 'Prod')]
+    for (let i = 0; i < RELEASE_NOTES_MAX_ATTEMPTS; i++) await runReleaseNotesListener(bad.deps)
+    const row = (await getDb().select().from(notionReleaseSeen).where(eq(notionReleaseSeen.pageId, 'b')))[0]
+    expect(row.status).toBe('failed')
+    expect(bad.send).toHaveBeenCalledTimes(RELEASE_NOTES_MAX_ATTEMPTS)
   })
 })

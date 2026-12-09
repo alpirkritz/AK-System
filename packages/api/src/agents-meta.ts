@@ -24,7 +24,7 @@ export const DEFAULT_SCHEDULE_TIMES: Record<string, string[]> = {
  * Agents driven by their own polling cron (not by clock times): the on/off
  * switch alone enables them, no schedule needed.
  */
-export const CONTINUOUS_AGENT_IDS: ReadonlySet<string> = new Set(['11_release_notes_listener'])
+export const CONTINUOUS_AGENT_IDS: ReadonlySet<string> = new Set(['11_release_notes_listener', '13_monitoring_listener'])
 
 export function isContinuousAgent(agentId: string): boolean {
   return CONTINUOUS_AGENT_IDS.has(agentId)

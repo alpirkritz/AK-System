@@ -21,6 +21,18 @@ export const RELEASE_NOTES_NOTION_ACCOUNT_LABEL = 'DAZ'
 export const RELEASE_NOTES_DEFAULT_DATABASE_ID = 'da65ad6281c04fac8611638650120899'
 export const RELEASE_NOTES_MAX_ATTEMPTS = 5
 const BASELINE_MARKER_ID = '__baseline__'
+
+// Second source on the same machinery: the Notion "Ops Alerts" DB → WhatsApp "monitoring".
+// See docs/specs/notion-monitoring-listener.md.
+export const MONITORING_PROD_NOTIFICATION_TYPE_ID = 'notion_monitoring_prod'
+export const MONITORING_DEV_NOTIFICATION_TYPE_ID = 'notion_monitoring_dev'
+
+/** Which notification type (hence which channel settings) a monitoring alert uses: DEV → dev, everything else → prod. */
+export function monitoringTypeIdForEnv(env: { label: string } | null | undefined): string {
+  return env?.label === 'DEV' ? MONITORING_DEV_NOTIFICATION_TYPE_ID : MONITORING_PROD_NOTIFICATION_TYPE_ID
+}
+export const MONITORING_DEFAULT_DATABASE_ID = '4311f239094381969303d985cbece822'
+const MONITORING_BASELINE_MARKER_ID = '__baseline__:monitoring'
 const NOTION_VERSION = '2022-06-28'
 const MAX_PAGES = 500
 const MAX_MESSAGE_CHARS = 6000
@@ -41,7 +53,12 @@ export interface ReleaseNotesDeps {
   /** Plain-text rendering of the page body (WhatsApp formatting). */
   fetchBody: (pageId: string) => Promise<string>
   send: (text: string) => Promise<{ ok: boolean; error?: string }>
-  channels: () => Promise<{ enabled: boolean; whatsapp: boolean }>
+  /** Message builder; defaults to the release-notes template. */
+  compose?: (page: ReleasePage, body: string) => string
+  /** Baseline marker row, one per source (the seen-table is shared). Defaults to the release-notes marker. */
+  baselineMarkerId?: string
+  /** Delivery channels for this page (monitoring picks them per Env). */
+  channels: (page: ReleasePage) => Promise<{ enabled: boolean; whatsapp: boolean }>
   db?: Db
   now?: () => Date
 }
@@ -84,6 +101,8 @@ export function propertyText(prop: NotionProp): string {
       return typeof v === 'string' ? v : ''
     case 'number':
       return typeof v === 'number' ? String(v) : ''
+    case 'checkbox':
+      return v === true ? 'כן' : ''
     case 'select':
     case 'status':
       return (v as { name?: string } | null)?.name ?? ''
@@ -174,6 +193,37 @@ export function composeReleaseMessage(page: ReleasePage, body: string): string {
   const run = findProp(props, 'Run')
   const runUrl = run ? propertyText(run) : ''
   if (runUrl) lines.push(`🔗 Run: ${runUrl}`)
+
+  const trimmedBody = body.trim()
+  if (trimmedBody) lines.push('', trimmedBody)
+
+  let text = lines.join('\n')
+  if (text.length > MAX_MESSAGE_CHARS) {
+    text = `${text.slice(0, MAX_MESSAGE_CHARS).trimEnd()}…\n(קוצר — ההמשך בדף ב-Notion)`
+  }
+  return `${text}\n\n📄 ${page.url}`
+}
+
+/**
+ * Monitoring-alert message. The header carries the environment from the `Env`
+ * column (🔴 PROD / 🟢 DEV, same mapping as release notes; 🚨 when it is empty);
+ * every other populated property and the page body are rendered as-is.
+ */
+export function composeMonitoringMessage(page: ReleasePage, body: string): string {
+  const env = releaseEnv(page)
+  const lines: string[] = [`*${env ? env.emoji : '🚨'} Monitoring Alert${env ? ` — ${env.label}` : ''} — ${pageTitle(page)}*`]
+  const props = page.properties
+
+  const date = findProp(props, 'Date')
+  const dateText = date ? propertyText(date) : ''
+  lines.push(`📅 ${dateText ? formatDate(dateText) : formatDate(page.createdTime)}`)
+
+  for (const [key, prop] of Object.entries(props)) {
+    const k = key.trim().toLowerCase()
+    if (k === 'env' || k === 'date' || prop.type === 'title') continue
+    const text = propertyText(prop)
+    if (text) lines.push(`• ${key}: ${text}`)
+  }
 
   const trimmedBody = body.trim()
   if (trimmedBody) lines.push('', trimmedBody)
@@ -278,13 +328,49 @@ export function resolveReleaseNotesDatabaseId(): string {
   return (process.env.RELEASE_NOTES_NOTION_DB_ID?.trim() || RELEASE_NOTES_DEFAULT_DATABASE_ID).replace(/-/g, '')
 }
 
+export function resolveMonitoringDatabaseId(): string {
+  return (process.env.MONITORING_NOTION_DB_ID?.trim() || MONITORING_DEFAULT_DATABASE_ID).replace(/-/g, '')
+}
+
+interface LiveSource {
+  databaseId: string
+  groupJid: string | undefined
+  groupJidEnv: string
+  /** Notification type (channel settings) for a page. */
+  notificationTypeId: (page: ReleasePage) => string
+  compose?: (page: ReleasePage, body: string) => string
+  baselineMarkerId?: string
+}
+
 /** Real dependencies: Notion REST + the WhatsApp bridge group send. */
 export function createLiveReleaseNotesDeps(): ReleaseNotesDeps {
+  return createLiveDeps({
+    databaseId: resolveReleaseNotesDatabaseId(),
+    groupJid: process.env.RELEASE_NOTES_WHATSAPP_GROUP_JID?.trim(),
+    groupJidEnv: 'RELEASE_NOTES_WHATSAPP_GROUP_JID',
+    notificationTypeId: () => RELEASE_NOTES_NOTIFICATION_TYPE_ID,
+  })
+}
+
+/** Monitoring alerts → WhatsApp "monitoring" group. */
+export function createLiveMonitoringDeps(): ReleaseNotesDeps {
+  return createLiveDeps({
+    databaseId: resolveMonitoringDatabaseId(),
+    groupJid: process.env.MONITORING_WHATSAPP_GROUP_JID?.trim(),
+    groupJidEnv: 'MONITORING_WHATSAPP_GROUP_JID',
+    notificationTypeId: (page) => monitoringTypeIdForEnv(releaseEnv(page)),
+    compose: composeMonitoringMessage,
+    baselineMarkerId: MONITORING_BASELINE_MARKER_ID,
+  })
+}
+
+function createLiveDeps(src: LiveSource): ReleaseNotesDeps {
   const token = findNotionAccountToken(RELEASE_NOTES_NOTION_ACCOUNT_LABEL)
-  const databaseId = resolveReleaseNotesDatabaseId()
-  const groupJid = process.env.RELEASE_NOTES_WHATSAPP_GROUP_JID?.trim()
+  const { databaseId, groupJid } = src
 
   return {
+    compose: src.compose,
+    baselineMarkerId: src.baselineMarkerId,
     listPages: async () => {
       if (!token) throw new Error(`חשבון Notion "${RELEASE_NOTES_NOTION_ACCOUNT_LABEL}" לא מוגדר (NOTION_ACCOUNTS)`)
       const pages: ReleasePage[] = []
@@ -313,11 +399,11 @@ export function createLiveReleaseNotesDeps(): ReleaseNotesDeps {
       return renderBlocks(await listBlocks(token, pageId, 0))
     },
     send: async (text) => {
-      if (!groupJid) return { ok: false, error: 'RELEASE_NOTES_WHATSAPP_GROUP_JID לא מוגדר בסביבת השרת' }
+      if (!groupJid) return { ok: false, error: `${src.groupJidEnv} לא מוגדר בסביבת השרת` }
       if (!isBridgeConfigured()) return { ok: false, error: 'WhatsApp bridge not configured' }
       return sendBridgeGroupText(groupJid, text)
     },
-    channels: () => resolveNotificationChannels(RELEASE_NOTES_NOTIFICATION_TYPE_ID),
+    channels: (page) => resolveNotificationChannels(src.notificationTypeId(page)),
   }
 }
 
@@ -330,6 +416,8 @@ export function createLiveReleaseNotesDeps(): ReleaseNotesDeps {
  */
 export async function runReleaseNotesListener(deps: ReleaseNotesDeps): Promise<ReleaseNotesResult> {
   const db = deps.db ?? getDb()
+  const markerId = deps.baselineMarkerId ?? BASELINE_MARKER_ID
+  const composeMessage = deps.compose ?? composeReleaseMessage
   const nowIso = (deps.now?.() ?? new Date()).toISOString()
 
   let pages: ReleasePage[]
@@ -343,7 +431,7 @@ export async function runReleaseNotesListener(deps: ReleaseNotesDeps): Promise<R
   const byId = new Map(rows.map((r) => [r.pageId, r]))
 
   // First run: record everything that already exists without announcing it.
-  if (!byId.has(BASELINE_MARKER_ID)) {
+  if (!byId.has(markerId)) {
     for (const page of pages) {
       await db
         .insert(notionReleaseSeen)
@@ -352,7 +440,7 @@ export async function runReleaseNotesListener(deps: ReleaseNotesDeps): Promise<R
     }
     await db
       .insert(notionReleaseSeen)
-      .values({ pageId: BASELINE_MARKER_ID, status: 'seen', title: 'baseline', createdAt: nowIso })
+      .values({ pageId: markerId, status: 'seen', title: 'baseline', createdAt: nowIso })
       .onConflictDoNothing()
     return { ok: true, baselined: pages.length, announcements: [] }
   }
@@ -367,10 +455,11 @@ export async function runReleaseNotesListener(deps: ReleaseNotesDeps): Promise<R
   const announcements: ReleaseAnnouncement[] = []
   if (todo.length === 0) return { ok: true, baselined: 0, announcements }
 
-  const channels = await deps.channels()
-  if (!channels.enabled) return { ok: true, baselined: 0, announcements }
-
   for (const page of todo) {
+    // Per page: monitoring routes DEV and PROD through different channel settings.
+    const channels = await deps.channels(page)
+    // Type switched off in Settings: leave the page untouched so it is announced once re-enabled.
+    if (!channels.enabled) continue
     const title = pageTitle(page)
     const existing = byId.get(page.id)
     let message = existing?.message ?? ''
@@ -385,7 +474,7 @@ export async function runReleaseNotesListener(deps: ReleaseNotesDeps): Promise<R
         announcements.push({ pageId: page.id, title, env: releaseEnv(page), message: '', status: 'pending', error })
         continue
       }
-      message = composeReleaseMessage(page, body)
+      message = composeMessage(page, body)
     }
 
     // Draft mode: WhatsApp channel off → in-app only, never retried/re-sent later.

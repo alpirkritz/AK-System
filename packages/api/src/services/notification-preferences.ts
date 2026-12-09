@@ -213,6 +213,26 @@ export const NOTIFICATION_TYPES: NotificationTypeDef[] = [
     // Draft-mode rollout: in-app/push only until WhatsApp is switched on in Settings.
     defaultChannels: { whatsapp: false },
   },
+  // Monitoring alerts are split by environment so each can be routed on its own in Settings
+  // (docs/specs/notion-monitoring-listener.md). The listener picks the type from the record's Env.
+  {
+    id: 'notion_monitoring_prod',
+    category: 'agent',
+    label: '🔴 Monitoring Alert — Prod',
+    description: 'התראת ניטור מסביבת Prod (גם כשהסביבה ריקה או לא מוכרת) — לקבוצת "monitoring"; כאן קובעים אם גם פוש באפליקציה',
+    availableChannels: ALL_CHANNELS,
+    schedulable: false,
+    defaultChannels: { whatsapp: true, push: true, telegram: false },
+  },
+  {
+    id: 'notion_monitoring_dev',
+    category: 'agent',
+    label: '🟢 Monitoring Alert — Dev',
+    description: 'התראת ניטור מסביבת Dev — לקבוצת "monitoring"; כברירת מחדל בלי פוש באפליקציה',
+    availableChannels: ALL_CHANNELS,
+    schedulable: false,
+    defaultChannels: { whatsapp: true, push: false, telegram: false },
+  },
   {
     id: 'hugo_reply',
     category: 'hugo',

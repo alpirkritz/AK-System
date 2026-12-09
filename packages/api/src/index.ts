@@ -107,9 +107,15 @@ export {
 export {
   runReleaseNotesListener,
   createLiveReleaseNotesDeps,
+  createLiveMonitoringDeps,
+  composeMonitoringMessage,
+  MONITORING_DEV_NOTIFICATION_TYPE_ID,
+  MONITORING_PROD_NOTIFICATION_TYPE_ID,
+  monitoringTypeIdForEnv,
   composeReleaseMessage,
   RELEASE_NOTES_NOTIFICATION_TYPE_ID,
   type ReleaseNotesResult,
+  type ReleaseEnv,
 } from './services/notion-release-notes'
 export {
   runTier1QaScan,

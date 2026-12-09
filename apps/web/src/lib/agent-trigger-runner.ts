@@ -33,7 +33,12 @@ async function resolveTriggerMessage(agentId: string): Promise<string> {
   return getDefaultTriggerMessage(agentId)
 }
 
-import { RELEASE_NOTES_AGENT_ID, runReleaseNotesAgent } from '@/lib/release-notes-runner'
+import {
+  MONITORING_AGENT_ID,
+  RELEASE_NOTES_AGENT_ID,
+  runMonitoringAgent,
+  runReleaseNotesAgent,
+} from '@/lib/release-notes-runner'
 
 const IBKR_AGENT_ID = '05_ibkr_daily_import'
 
@@ -203,8 +208,9 @@ export async function runAgentTrigger(agentId: string, opts?: {
   }
 
   // Deterministic poller (no LLM): "run now" works even while the switch is off.
-  if (agentId === RELEASE_NOTES_AGENT_ID) {
-    const res = await runReleaseNotesAgent({ force: true })
+  if (agentId === RELEASE_NOTES_AGENT_ID || agentId === MONITORING_AGENT_ID) {
+    const res =
+      agentId === MONITORING_AGENT_ID ? await runMonitoringAgent({ force: true }) : await runReleaseNotesAgent({ force: true })
     return res.ok
       ? { ok: true, text: `נבדקו רשומות חדשות: ${res.announced?.length ?? 0} הודעות, ${res.baselined ?? 0} תועדו כקיימות` }
       : { ok: false, error: res.error }
