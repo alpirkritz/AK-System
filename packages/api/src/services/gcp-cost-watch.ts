@@ -103,7 +103,8 @@ function mean(values: number[]): number {
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0
 }
 
-const round = (n: number): number => Math.round(n)
+/** Whole number with thousands separators: 3272 → "3,272". */
+const round = (n: number): string => Math.round(n).toLocaleString('en-US')
 
 /** "₪1,234.50" / "-₪0.00" / "12" → number. Empty/garbage → 0. */
 export function parseMoney(raw: unknown): number {
@@ -200,7 +201,7 @@ export function evaluateCosts(
   }
 
   if (dayRows.length === 0) {
-    return { ...base, flags: ['missing_data'], reasons: ['🔴 אין נתונים לאתמול — הסנכרון ל-Notion לא רץ?'], missingDay: true }
+    return { ...base, flags: ['missing_data'], reasons: ['אין נתונים לאתמול — הסנכרון ל-Notion לא רץ?'], missingDay: true }
   }
 
   // ── history windows (calendar days that actually have rows) ──
@@ -239,12 +240,12 @@ export function evaluateCosts(
       flags.push('new_service')
       const shown = newServices.slice(0, 2).map(([s, g]) => `${s} ${sym}${round(g)}`).join(', ')
       const more = newServices.length > 2 ? ` ועוד ${newServices.length - 2}` : ''
-      candidates.push({ flag: 'new_service', line: `🔴 שירות חדש: ${shown}${more}`, priority: 1 })
+      candidates.push({ flag: 'new_service', line: `שירות חדש: ${shown}${more}`, priority: 1 })
     }
     if (newProjects.length) {
       flags.push('new_project')
       const shown = newProjects.slice(0, 2).map(([p, g]) => `${p} ${sym}${round(g)}`).join(', ')
-      candidates.push({ flag: 'new_project', line: `🔴 פרויקט חדש: ${shown}`, priority: 1 })
+      candidates.push({ flag: 'new_project', line: `פרויקט חדש: ${shown}`, priority: 1 })
     }
 
     // ── 1. spike: total + per service ──
@@ -280,10 +281,10 @@ export function evaluateCosts(
         .map((s) => s.service)
       const times = (gross / med).toFixed(1)
       const lead = leaders.length ? ` ${leaders.join(' ו-')} מובילים את העלייה.` : ''
-      const head = ongoing && since !== day ? `🔴 חריגה נמשכת מאז ${shortDate(since)}` : '🔴 חריגה'
+      const since_ = ongoing && since !== day ? `נמשכת מאז ${shortDate(since)} · ` : ''
       candidates.push({
         flag: 'spike_total',
-        line: `${head}: ${sym}${round(gross)} ברוטו, פי ${times} מהחציון.${lead}`,
+        line: `${since_}העלות היומית גבוהה פי ${times} מהרגיל (חציון ${sym}${round(med)}).${lead}`,
         priority: 2,
       })
     }
@@ -292,7 +293,7 @@ export function evaluateCosts(
       const s = serviceSpikes[0]
       candidates.push({
         flag: 'spike_service',
-        line: `🔴 קפיצה ב-${s.service}: ${sym}${round(s.gross)}, פי ${(s.gross / s.med).toFixed(1)} מהחציון`,
+        line: `קפיצה ב-${s.service}: ${sym}${round(s.gross)} — פי ${(s.gross / s.med).toFixed(1)} מהרגיל`,
         priority: 2,
       })
     } else if (serviceSpikes.length) {
@@ -330,7 +331,7 @@ export function evaluateCosts(
         }
         candidates.push({
           flag: 'level_shift',
-          line: `🔴 הרמה עלתה פי ${(recentMean / priorMean).toFixed(1)} מאז ${shortDate(start)} ונמשכת`,
+          line: `הרמה עלתה פי ${(recentMean / priorMean).toFixed(1)} מאז ${shortDate(start)} ונמשכת`,
           priority: 3,
         })
         base.sinceDate = start
@@ -346,7 +347,7 @@ export function evaluateCosts(
     flags.push('net_guard')
     candidates.push({
       flag: 'net_guard',
-      line: `🔴 נטו ${sym}${round(netPeak)} — הקרדיט אולי לא מכסה`,
+      line: `תשלום אמיתי ${sym}${round(netPeak)} — הקרדיט אולי לא מכסה`,
       priority: 4,
     })
     if (!base.sinceDate) {
@@ -375,19 +376,40 @@ function isPreliminary(dayRows: CostRow[], day: string): boolean {
 
 // ─── Message ─────────────────────────────────────────────────────────────────
 
+/**
+ * WhatsApp-formatted digest: *bold* headings, one fact per line, emoji as visual anchors.
+ * "שימוש כולל" = gross usage; "מכוסה בקרדיט" = covered by credits; "תשלום אמיתי" = net, what is actually paid.
+ */
 export function formatMessage(ev: CostEvaluation): string {
   const sym = currencySymbol(ev.currency)
-  const lines: string[] = []
-  lines.push(...ev.reasons)
-  if (ev.missingDay) return lines.join('\n')
-  const tag = ev.preliminary ? ' (ראשוני)' : ''
-  lines.push(`עלות GCP של אתמול (${shortDate(ev.day)})${tag}: ${sym}${round(ev.gross)} ברוטו · ${sym}${round(ev.net)} נטו`)
-  if (ev.topServices.length) {
-    lines.push(`מובילים: ${ev.topServices.map((s) => `${s.service} ${sym}${round(s.gross)}`).join(' · ')}`)
+  const out: string[] = [`☁️ *עלויות GCP — אתמול (${shortDate(ev.day)})*`, '']
+
+  if (ev.missingDay) {
+    out.push(`🔴 *${ev.reasons[0]}*`)
+    return out.join('\n')
   }
-  lines.push(`חודש עד כה: ${sym}${round(ev.mtdGross)} ברוטו · ${sym}${round(ev.mtdNet)} נטו`)
-  if (ev.insufficientHistory) lines.push('אין עדיין מספיק היסטוריה לזיהוי חריגות.')
-  return lines.join('\n')
+
+  if (ev.reasons.length) {
+    out.push('🔴 *חריגה בעלות*')
+    for (const r of ev.reasons) out.push(`• ${r}`)
+    out.push('')
+  }
+
+  const covered = Math.max(0, ev.gross - ev.net)
+  out.push(`💰 *${sym}${round(ev.gross)}* שימוש כולל`)
+  out.push(`🎁 ${sym}${round(covered)} מכוסה בקרדיט`)
+  out.push(`💳 *${sym}${round(ev.net)}* תשלום אמיתי`)
+
+  if (ev.topServices.length) {
+    out.push('', '📊 *הכי יקרים*')
+    for (const s of ev.topServices) out.push(`• ${s.service} — ${sym}${round(s.gross)}`)
+  }
+
+  out.push('', '📅 *מתחילת החודש*', `${sym}${round(ev.mtdGross)} שימוש כולל · ${sym}${round(ev.mtdNet)} תשלום אמיתי`)
+
+  if (ev.insufficientHistory) out.push('', '_אין עדיין מספיק היסטוריה לזיהוי חריגות_')
+  if (ev.preliminary) out.push('', '_נתון ראשוני, עשוי להתעדכן_')
+  return out.join('\n')
 }
 
 // ─── Notion row parsing ──────────────────────────────────────────────────────

@@ -95,21 +95,33 @@ the group message, the *Push* switch controls the device push. Push off + WhatsA
 still lands in the in-app notifications list, silently); WhatsApp off + Push on ⇒ push only. Both off, or the type
 disabled ⇒ nothing is sent.
 
-### Message (single message, Hebrew, push + WhatsApp group, `typeId: 'gcp_cost_watch'`)
-Normal day:
+### Message (single message, Hebrew, WhatsApp formatting, `typeId: 'gcp_cost_watch'`)
+Wording (2026-12-09): "שימוש כולל" (gross) · "מכוסה בקרדיט" (gross − net) · "תשלום אמיתי" (net). The words
+ברוטו/נטו are not used. WhatsApp `*bold*` / `_italic_`, one fact per line, thousands separators, no tables.
 ```
-עלות GCP של אתמול (8.12): ₪498 ברוטו · ₪21 נטו
-מובילים: Vertex AI ₪214 · Cloud Run ₪159 · Compute Engine ₪52
-חודש עד כה: ₪X ברוטו · ₪96 נטו
+☁️ *עלויות GCP — אתמול (8.12)*
+
+🔴 *חריגה בעלות*                      ← only on an anomaly (max 2 bullets)
+• נמשכת מאז 1.12 · העלות היומית גבוהה פי 1.5 מהרגיל (חציון ₪321). Vertex AI ו-Cloud Run מובילים את העלייה.
+• הרמה עלתה פי 2.9 מאז 1.12 ונמשכת
+
+💰 *₪498* שימוש כולל
+🎁 ₪476 מכוסה בקרדיט
+💳 *₪21* תשלום אמיתי
+
+📊 *הכי יקרים*
+• Vertex AI — ₪214
+• Cloud Run — ₪159
+• Compute Engine — ₪52
+
+📅 *מתחילת החודש*
+₪3,272 שימוש כולל · ₪96 תשלום אמיתי
+
+_נתון ראשוני, עשוי להתעדכן_            ← only while the day's rows were synced <24h after it ended
 ```
-Anomalous day — one red line is prepended, rest identical:
-```
-🔴 חריגה: ₪498 ברוטו, פי 1.4 מהחציון. Vertex AI ו-Cloud Run מובילים את העלייה.
-```
-Other reason lines: `🔴 שירות חדש: Cloud Document AI ₪25`, `🔴 הרמה עלתה פי 3 מאז 1.12 ונמשכת`,
-`🔴 נטו ₪35 — הקרדיט אולי לא מכסה`. Up to 2 reason lines; top 3 services by gross (yesterday). Current
-month-to-date is summed from the same rows (not from the DB's `Month To Date` columns, which are net-only).
-No Markdown tables (WhatsApp format guard from `agent-precision-and-push-reliability`).
+Other reason bullets: `שירות חדש: Cloud Document AI API — ₪25`, `פרויקט חדש: …`, `קפיצה ב-Vertex AI: ₪315 — פי 2.1 מהרגיל`,
+`תשלום אמיתי ₪35 — הקרדיט אולי לא מכסה`. Missing day: title + `🔴 *אין נתונים לאתמול — הסנכרון ל-Notion לא רץ?*`.
+Month-to-date is summed from the same rows (not the DB's `Month To Date` columns, which are net-only).
 
 ### Edge cases
 - < 7 days of history → send the plain digest with no detectors, say "אין עדיין מספיק היסטוריה".

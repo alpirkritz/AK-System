@@ -109,7 +109,7 @@ describe('evaluateCosts — spike (backtest on the real export)', () => {
 
   it('names the services that lead the jump', () => {
     const ev = evalDay('2026-12-03')
-    const line = ev.reasons.find((r) => r.includes('חריגה'))!
+    const line = ev.reasons.find((r) => r.includes('העלות היומית'))!
     expect(line).toContain('Vertex AI')
     expect(line).toMatch(/פי 4\.0/)
   })
@@ -138,7 +138,7 @@ describe('evaluateCosts — level shift, new service, net guard', () => {
   it('net guard uses max(yesterday, day before): 12-01 sees the 12-11-30 net of ₪34.7', () => {
     const ev = evalDay('2026-12-01')
     expect(ev.flags).toContain('net_guard')
-    expect(ev.reasons.join('\n')).toContain('נטו ₪35')
+    expect(ev.reasons.join('\n')).toContain('תשלום אמיתי ₪35')
   })
 
   it('net guard stays quiet when both days are low', () => {
@@ -149,7 +149,7 @@ describe('evaluateCosts — level shift, new service, net guard', () => {
 describe('evaluateCosts — continuity, missing and partial data', () => {
   it('wording becomes "נמשכת מאז" when the previous day was already flagged', () => {
     const ev = evalDay('2026-12-04', { date: '2026-12-03', flags: ['spike_total'], sinceDate: '2026-12-03' })
-    expect(ev.reasons.join('\n')).toContain('חריגה נמשכת מאז 3.12')
+    expect(ev.reasons.join('\n')).toContain('נמשכת מאז 3.12')
   })
 
   it('flags a missing day', () => {
@@ -174,26 +174,57 @@ describe('evaluateCosts — continuity, missing and partial data', () => {
   })
 })
 
-describe('formatMessage', () => {
-  it('normal-day layout: headline, top 3 services, month to date; no tables', () => {
+describe('formatMessage (WhatsApp layout)', () => {
+  it('normal day: bold title, usage / credit / real payment, top 3 services, month to date', () => {
     const ev = evalDay('2026-12-08')
-    const msg = formatMessage({ ...ev, reasons: [] })
-    expect(msg).toContain('עלות GCP של אתמול (8.12) (ראשוני): ₪498 ברוטו · ₪21 נטו')
-    expect(msg).toContain('מובילים: Vertex AI ₪214 · Cloud Run ₪159 · Compute Engine ₪52')
-    expect(msg).toMatch(/חודש עד כה: ₪\d+ ברוטו/)
-    expect(msg).not.toContain('|')
+    const lines = formatMessage({ ...ev, reasons: [], preliminary: false }).split('\n')
+    expect(lines.slice(0, -1)).toEqual([
+      '☁️ *עלויות GCP — אתמול (8.12)*',
+      '',
+      '💰 *₪498* שימוש כולל',
+      '🎁 ₪476 מכוסה בקרדיט',
+      '💳 *₪21* תשלום אמיתי',
+      '',
+      '📊 *הכי יקרים*',
+      '• Vertex AI — ₪214',
+      '• Cloud Run — ₪159',
+      '• Compute Engine — ₪52',
+      '',
+      '📅 *מתחילת החודש*',
+    ])
+    expect(lines[lines.length - 1]).toMatch(/^₪[\d,]+ שימוש כולל · ₪\d+ תשלום אמיתי$/)
   })
 
-  it('shows at most two red lines, before the digest', () => {
-    const ev = evalDay('2026-12-03')
+  it('no longer uses the words ברוטו / נטו', () => {
+    const msg = formatMessage(evalDay('2026-12-03'))
+    expect(msg).not.toContain('ברוטו')
+    expect(msg).not.toContain('נטו')
+  })
+
+  it('anomaly day: red header with bullet reasons above the numbers', () => {
+    const lines = formatMessage(evalDay('2026-12-03')).split('\n')
+    expect(lines[0]).toBe('☁️ *עלויות GCP — אתמול (3.12)*')
+    expect(lines[2]).toBe('🔴 *חריגה בעלות*')
+    expect(lines[3].startsWith('• ')).toBe(true)
+    expect(lines.some((l) => l.startsWith('• ') && l.includes('מהרגיל'))).toBe(true)
+  })
+
+  it('at most two reason bullets; thousands separators; no tables', () => {
+    const ev = evalDay('2026-12-08')
     const msg = formatMessage(ev)
-    const red = msg.split('\n').filter((l) => l.startsWith('🔴'))
-    expect(red.length).toBeLessThanOrEqual(2)
-    expect(msg.split('\n')[0].startsWith('🔴')).toBe(true)
+    expect(ev.reasons.length).toBeLessThanOrEqual(2)
+    expect(msg).not.toContain('|')
+    expect(msg).toMatch(/₪3,\d{3} שימוש כולל/)
   })
 
-  it('says so when there is not enough history', () => {
-    expect(formatMessage(evalDay('2026-11-30'))).toContain('אין עדיין מספיק היסטוריה')
+  it('marks preliminary data in italics and says so when history is too short', () => {
+    expect(formatMessage(evalDay('2026-12-08'))).toContain('_נתון ראשוני, עשוי להתעדכן_')
+    expect(formatMessage(evalDay('2026-11-30'))).toContain('_אין עדיין מספיק היסטוריה לזיהוי חריגות_')
+  })
+
+  it('missing day: title plus a single red line', () => {
+    const ev = evaluateCosts(rowsThrough('2026-12-06'), { day: '2026-12-08' })
+    expect(formatMessage(ev)).toBe('☁️ *עלויות GCP — אתמול (8.12)*\n\n🔴 *אין נתונים לאתמול — הסנכרון ל-Notion לא רץ?*')
   })
 })
 
@@ -232,7 +263,7 @@ describe('rows from Notion pages', () => {
 describe('evaluateWithContinuity (stateless "ongoing since")', () => {
   it('derives the start of an ongoing anomaly from the rows alone', () => {
     const ev = evaluateWithContinuity(rowsThrough('2026-12-04'), '2026-12-04')
-    expect(ev.reasons.join('\n')).toContain('חריגה נמשכת מאז 3.12')
+    expect(ev.reasons.join('\n')).toContain('נמשכת מאז 3.12')
     expect(ev.sinceDate).toBe('2026-12-03')
   })
 
@@ -277,7 +308,7 @@ describe('runGcpCostWatch', () => {
     const { deps, notify, markSent } = mk()
     const res = await runGcpCostWatch(deps, { dryRun: true })
     expect(res.dryRun).toBe(true)
-    expect(res.message).toContain('עלות GCP של אתמול')
+    expect(res.message).toContain('עלויות GCP — אתמול')
     expect(notify).not.toHaveBeenCalled()
     expect(markSent).not.toHaveBeenCalled()
   })
