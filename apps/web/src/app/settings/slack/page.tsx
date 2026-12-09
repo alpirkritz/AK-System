@@ -52,6 +52,8 @@ interface ChannelDraft {
   keywords: string
   kind?: string
   priority?: number
+  projectId?: string | null
+  projectName?: string | null
   messagesLast7d?: number
   lastActivityAt?: number | null
   expanded?: boolean
@@ -99,6 +101,13 @@ export default function SlackSettingsPage() {
   const { data: channelData, isLoading: channelsLoading } = trpc.slack.listChannels.useQuery(undefined, {
     enabled: (tab === 'channels' || tab === 'insights') && hasSlack,
   })
+  const { data: projectList } = trpc.projects.list.useQuery(undefined, {
+    enabled: tab === 'channels' && hasSlack,
+  })
+  const { data: suggestionRows } = trpc.slack.suggestChannelProjects.useQuery(undefined, {
+    enabled: tab === 'channels' && hasSlack,
+  })
+  const suggestionByChannel = new Map((suggestionRows ?? []).map((sug) => [sug.channelId, sug]))
   // Stable fallback: an inline `= []` default is a new array every render, and the
   // seeding effect below keyed on it re-ran forever ("Maximum update depth exceeded").
   const channelRows = channelData ?? NO_CHANNELS
@@ -114,7 +123,14 @@ export default function SlackSettingsPage() {
 
   const updateChannelMut = trpc.slack.updateChannel.useMutation({
     onSuccess: async () => {
-      await utils.slack.listChannels.invalidate()
+      await Promise.all([utils.slack.listChannels.invalidate(), utils.slack.suggestChannelProjects.invalidate()])
+    },
+    onError: () => setMessage('לא הצלחתי לשמור. נסה שוב.'),
+  })
+
+  const dismissSuggestionMut = trpc.slack.dismissChannelProjectSuggestion.useMutation({
+    onSuccess: async () => {
+      await utils.slack.suggestChannelProjects.invalidate()
     },
     onError: () => setMessage('לא הצלחתי לשמור. נסה שוב.'),
   })
@@ -411,6 +427,39 @@ export default function SlackSettingsPage() {
                         {ch.messagesLast7d ? `${ch.messagesLast7d} הודעות ב-7 ימים` : 'אין הודעות ב-7 ימים'}
                         {ch.lastActivityAt ? ` · פעילות אחרונה ${relativeTime(ch.lastActivityAt)}` : ''}
                       </p>
+                      {ch.kind === 'channel' && ch.projectId && (
+                        <p className="text-xs text-[#2dd4bf] mt-0.5" data-testid="slack-channel-project">
+                          פרויקט: {ch.projectName ?? ch.projectId}
+                        </p>
+                      )}
+                      {ch.kind === 'channel' && !ch.projectId && suggestionByChannel.get(ch.channelId) && (
+                        <div className="flex items-center gap-2 flex-wrap mt-1" data-testid="slack-channel-suggestion">
+                          <span className="text-xs text-[#888]">
+                            נראה שזה הערוץ של {suggestionByChannel.get(ch.channelId)!.projectName}
+                          </span>
+                          <button
+                            className="btn btn-primary text-xs !py-0.5 !min-h-0"
+                            onClick={() => {
+                              const sug = suggestionByChannel.get(ch.channelId)!
+                              setChannelField(ch.channelId, 'projectId', sug.projectId)
+                              updateChannelMut.mutate({ channelId: ch.channelId, projectId: sug.projectId })
+                            }}
+                          >
+                            אשר
+                          </button>
+                          <button
+                            className="btn btn-ghost text-xs !py-0.5 !min-h-0"
+                            onClick={() =>
+                              dismissSuggestionMut.mutate({
+                                channelId: ch.channelId,
+                                projectId: suggestionByChannel.get(ch.channelId)!.projectId,
+                              })
+                            }
+                          >
+                            לא
+                          </button>
+                        </div>
+                      )}
                     </div>
                     <button
                       className="text-[#888] hover:text-[#f0ede6] text-xs px-2"
@@ -423,6 +472,28 @@ export default function SlackSettingsPage() {
                   {/* Expanded settings */}
                   {ch.expanded && (
                     <div className="border-t border-[#1a1a1a] p-3 space-y-3">
+                      {/* Project — what is written here feeds that project's meeting prep */}
+                      {ch.kind === 'channel' && (
+                        <label className="flex items-center gap-3 text-sm text-[#f0ede6]">
+                          <span className="whitespace-nowrap">פרויקט</span>
+                          <select
+                            aria-label="פרויקט של הערוץ"
+                            data-testid="slack-channel-project-select"
+                            className="input text-xs flex-1 min-w-0"
+                            value={ch.projectId ?? ''}
+                            onChange={(e) => {
+                              const projectId = e.target.value || null
+                              setChannelField(ch.channelId, 'projectId', projectId)
+                              updateChannelMut.mutate({ channelId: ch.channelId, projectId })
+                            }}
+                          >
+                            <option value="">ללא פרויקט</option>
+                            {(projectList ?? []).map((pr) => (
+                              <option key={pr.id} value={pr.id}>{pr.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
                       {/* Priority — orders the Slack daily digest */}
                       <label className="flex items-center gap-3 text-sm text-[#f0ede6]">
                         <span className="whitespace-nowrap">עדיפות בסיכום</span>

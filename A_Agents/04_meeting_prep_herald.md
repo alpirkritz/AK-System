@@ -91,6 +91,7 @@ each meeting today (skip declined / canceled):
 - 👥 Participants (and whether internal/external) — from `get_notion_people` and known CRM names in the calendar title (use the name to look up notes/tasks). Unknown names: `לא נמצא בנתונים` (do not invent attendees who are not in CRM)
 - 🚨 Important flags (overdue / high priority / blocked action items **related to this meeting's topic/people/project only**) — from `get_notion_tasks` across Personal To-do, DT - Action items, **Con Action items**, and **DAZ Tasks**. Same brief shape for every DB. If none related: `לא נמצאו משימות קשורות לפגישה זו` — **never** list the full open backlog.
 - 💭 Last time we met (key points + what I committed to) — from `get_notion_meeting_notes` with `prepDate` for the briefing day (or `query` for a named person); if there is no note, write `לא נמצא בנתונים`
+- 💬 In the project's Slack — only when `projectSlack` has messages: 1-3 short points since the previous meeting of the project, with the channel name
 - 🎯 Today's focus (what to decide / push forward) — only if grounded in a real task/note,
   labeled `המלצה — לא מהנתונים`
 
@@ -122,6 +123,10 @@ companies, and any name or number.
   calendar title as `focusTitle`). It is the system's own record: open tasks tied to the
   meeting, summaries of the previous meetings in the same series / project / topic,
   linked meetings, open commitments and harness insights. Prepare from it.
+- When it returns `projectSlack`, that is what was written in the project's Slack channels since the
+  previous meeting of that project. Raw messages, not a summary. Pull out what matters for this
+  meeting (decisions, open questions, blockers, requests aimed at me), name the channel, and never
+  quote a long message. If `projectSlack` is empty, say nothing about Slack.
 - Do **not** prepare from Notion. A Notion tool (`get_notion_tasks`,
   `get_notion_meeting_notes`, `get_notion_people`, …) is a fallback only when the system
   returned nothing at all for the meeting; say so when you use one.

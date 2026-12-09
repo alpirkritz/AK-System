@@ -13,6 +13,7 @@ import { systemMeetingSummaries, type SystemMeetingSummary } from './meeting-sum
 import { meetingPrepRelationship } from './person-context'
 import { listOpenInsights } from './harness-reasoner'
 import { orgLinesForPeople } from './org-chart'
+import { formatProjectSlackSignals, projectSlackSignals, type ProjectSlackSignals } from './slack-project-signals'
 import { inMeetingWorld, meetingWorldId, worldIdByWorkspace } from './workspace-scope'
 
 type Db = ReturnType<typeof getDb>
@@ -42,6 +43,8 @@ export interface MeetingPrepBundle {
   linkedMeetings: { id: string; title: string; date: string; hasSummary: boolean }[]
   /** Open commitments and relationship lines for the attendees. */
   relationshipLines: string[]
+  /** Messages from the Slack channels linked to the meeting's project, since its previous meeting. Null when none. */
+  projectSlack: ProjectSlackSignals | null
   /** Harness insights about the attendees (cross-domain, derived). */
   harnessInsights: { severity: string; title: string; body: string; person: string | null; basedOn: string[] }[]
 }
@@ -170,6 +173,18 @@ export async function meetingPrepBundle(db: Db, lookup: MeetingPrepLookup): Prom
       basedOn: i.sources.map((s) => `${s.kind}: ${s.label}`),
     }))
 
+  // Slack channels the user linked to this project: an explicit link, so the meeting's world does not filter it.
+  const previousProjectMeeting = meeting?.projectId
+    ? allMeetings.find((m) => m.id !== meeting.id && m.projectId === meeting.projectId && m.date && m.date < meetingDate)
+    : undefined
+  const projectSlack = meeting?.projectId
+    ? await projectSlackSignals(db, {
+        projectId: meeting.projectId,
+        meetingDate,
+        previousMeetingDate: previousProjectMeeting?.date ?? null,
+      }).catch(() => null)
+    : null
+
   const orgLines = await orgLinesForPeople(db, attendees.map((p) => p.id), (meeting as { workspaceId?: string | null } | null)?.workspaceId ?? null).catch(() => [] as string[])
 
   return {
@@ -188,6 +203,7 @@ export async function meetingPrepBundle(db: Db, lookup: MeetingPrepLookup): Prom
     previousMeetings,
     linkedMeetings,
     relationshipLines: [...(relationship?.lines ?? []), ...orgLines],
+    projectSlack,
     harnessInsights,
   }
 }
@@ -215,6 +231,8 @@ export function formatMeetingPrepBundle(bundle: MeetingPrepBundle): string {
     lines.push('', 'Linked meetings (same series or project):')
     for (const m of bundle.linkedMeetings) lines.push(`- ${m.date} · ${m.title}${m.hasSummary ? '' : ' (no summary)'}`)
   }
+  const slackBlock = formatProjectSlackSignals(bundle.projectSlack, bundle.meeting.project)
+  if (slackBlock) lines.push('', slackBlock)
   if (bundle.harnessInsights.length > 0) {
     lines.push('', 'Harness insights about the attendees (derived, cite what they are based on):')
     for (const i of bundle.harnessInsights) {

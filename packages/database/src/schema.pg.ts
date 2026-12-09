@@ -1552,9 +1552,14 @@ export const slackChannels = pgTable('slack_channels', {
   lastSyncedTs: text('last_synced_ts'),
   /** Epoch ms of the latest activity Slack reports for this conversation */
   lastActivityAt: integer('last_activity_at'),
+  /** The one project this channel belongs to. Null until the user assigns it. Only for kind = 'channel'. */
+  projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
+  /** JSON string[] — project ids the user dismissed as suggestions for this channel */
+  dismissedProjectIds: text('dismissed_project_ids').notNull().default('[]'),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({
   teamIdIdx: index('idx_slack_channels_team_id').on(table.teamId),
+  projectIdIdx: index('idx_slack_channels_project_id').on(table.projectId),
 }))
 
 /** Rolling archive of watched-channel messages for commitments/insights. */

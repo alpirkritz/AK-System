@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { TRPCError } from '@trpc/server'
 import { and, desc, eq, gte, sql } from 'drizzle-orm'
 import { protectedProcedure, router } from '../trpc'
-import { people, personExternalIds, slackChannels, slackMembers, slackMessages, type SlackChannel } from '@ak-system/database'
+import { people, personExternalIds, projects, slackChannels, slackMembers, slackMessages, type SlackChannel } from '@ak-system/database'
 import { attachSlackMemberToPerson, slackMemberName, unlinkSlackMember } from '../services/slack-cache-ingest'
 import { slackBridgeStatus } from '../services/slack-capture'
 import { getSlackCronStatus, runSlackCron, setSlackCronEnabled } from '../services/slack-cron'
@@ -14,6 +14,7 @@ import { getSlackSyncStatus, runAndRecordSlackSync } from '../services/slack-ec2
 import { suggestPeopleForMembers } from '../services/slack-member-suggest'
 import { getConnection } from '../services/connector-store'
 import { slackGroupInsight } from '../services/slack-group-insights'
+import { matchChannelToProject } from '../services/slack-project-match'
 import { WHATSAPP_WINDOWS } from '../lib/whatsapp-time-window'
 import { peopleRouter } from './people'
 import {
@@ -216,13 +217,19 @@ export const slackRouter = router({
       .where(gte(slackMessages.ts, since))
       .groupBy(slackMessages.channelId)) as { channelId: string; n: number }[]
     const counts = new Map(countRows.map((r) => [r.channelId, Number(r.n)]))
+    const projectRows = (await ctx.db.select({ id: projects.id, name: projects.name }).from(projects)) as { id: string; name: string }[]
+    const projectNames = new Map(projectRows.map((p) => [p.id, p.name]))
     // Most recently active first; never-active ones keep name order.
     return rows
-      .map((r) => ({ ...r, messagesLast7d: counts.get(r.channelId) ?? 0 }))
+      .map((r) => ({
+        ...r,
+        messagesLast7d: counts.get(r.channelId) ?? 0,
+        projectName: r.projectId ? projectNames.get(r.projectId) ?? null : null,
+      }))
       .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
   }),
 
-  /** Updates channel settings (enabled, FOMO config, keywords). */
+  /** Updates channel settings (enabled, FOMO config, keywords, project). */
   updateChannel: protectedProcedure
     .input(
       z.object({
@@ -233,11 +240,29 @@ export const slackRouter = router({
         fomoWindowMinutes: z.number().int().min(1).max(60).optional(),
         keywords: z.array(z.string()).optional(),
         priority: z.number().int().min(0).max(3).optional(),
+        /** A project id assigns the channel to it, null clears it. Only for kind = 'channel'. */
+        projectId: z.string().min(1).nullable().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const now = new Date().toISOString()
       const patch: Partial<typeof slackChannels.$inferInsert> = { updatedAt: now }
+      if (input.projectId !== undefined) {
+        if (input.projectId !== null) {
+          const [channel] = await ctx.db
+            .select({ kind: slackChannels.kind })
+            .from(slackChannels)
+            .where(eq(slackChannels.channelId, input.channelId))
+            .limit(1)
+          if (!channel) throw new TRPCError({ code: 'NOT_FOUND', message: 'Channel not found' })
+          if (channel.kind !== 'channel') {
+            throw new TRPCError({ code: 'BAD_REQUEST', message: 'Only channels can be assigned to a project, not DMs or group DMs' })
+          }
+          const [project] = await ctx.db.select({ id: projects.id }).from(projects).where(eq(projects.id, input.projectId)).limit(1)
+          if (!project) throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' })
+        }
+        patch.projectId = input.projectId
+      }
       if (input.priority !== undefined) patch.priority = input.priority
       if (input.enabled !== undefined) patch.enabled = input.enabled ? 1 : 0
       if (input.fomoEnabled !== undefined) patch.fomoEnabled = input.fomoEnabled ? 1 : 0
@@ -252,6 +277,54 @@ export const slackRouter = router({
         .where(eq(slackChannels.channelId, input.channelId))
         .limit(1)
       return updated
+    }),
+
+  /** Name-based project suggestions for enabled channels with no project. Read-only; nothing is assigned. */
+  suggestChannelProjects: protectedProcedure.query(async ({ ctx }) => {
+    const channels = (await ctx.db
+      .select()
+      .from(slackChannels)
+      .where(and(eq(slackChannels.kind, 'channel'), sql`${slackChannels.enabled} = 1`))) as SlackChannel[]
+    const projectRows = (await ctx.db.select({ id: projects.id, name: projects.name }).from(projects)) as { id: string; name: string }[]
+    const out: { channelId: string; projectId: string; projectName: string; score: number }[] = []
+    for (const channel of channels) {
+      if (channel.projectId) continue
+      let dismissed: string[] = []
+      try {
+        const parsed: unknown = JSON.parse(channel.dismissedProjectIds || '[]')
+        if (Array.isArray(parsed)) dismissed = parsed.filter((v): v is string => typeof v === 'string')
+      } catch {
+        dismissed = []
+      }
+      const match = matchChannelToProject(channel.name, projectRows, dismissed)
+      if (match) out.push({ channelId: channel.channelId, ...match })
+    }
+    return out
+  }),
+
+  /** Remembers that a suggested project was rejected for a channel, so it is not suggested again. */
+  dismissChannelProjectSuggestion: protectedProcedure
+    .input(z.object({ channelId: z.string().min(1), projectId: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      const [channel] = await ctx.db
+        .select({ dismissedProjectIds: slackChannels.dismissedProjectIds })
+        .from(slackChannels)
+        .where(eq(slackChannels.channelId, input.channelId))
+        .limit(1)
+      if (!channel) throw new TRPCError({ code: 'NOT_FOUND', message: 'Channel not found' })
+      let dismissed: string[] = []
+      try {
+        const parsed: unknown = JSON.parse(channel.dismissedProjectIds || '[]')
+        if (Array.isArray(parsed)) dismissed = parsed.filter((v): v is string => typeof v === 'string')
+      } catch {
+        dismissed = []
+      }
+      if (!dismissed.includes(input.projectId)) dismissed.push(input.projectId)
+      await ctx.db
+        .update(slackChannels)
+        .set({ dismissedProjectIds: JSON.stringify(dismissed), updatedAt: new Date().toISOString() })
+        .where(eq(slackChannels.channelId, input.channelId))
+      return { ok: true as const }
     }),
 
   /** Syncs workspace members to person_external_ids by email. */

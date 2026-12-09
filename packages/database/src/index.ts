@@ -360,6 +360,10 @@ const SLACK_COLUMNS: string[] = [
   'ALTER TABLE slack_channels ADD COLUMN last_synced_ts TEXT',
   'ALTER TABLE slack_channels ADD COLUMN last_activity_at INTEGER',
   'ALTER TABLE slack_members ADD COLUMN profile_fetched_at TEXT',
+  // spec: slack-channel-project-link
+  'ALTER TABLE slack_channels ADD COLUMN project_id TEXT',
+  "ALTER TABLE slack_channels ADD COLUMN dismissed_project_ids TEXT NOT NULL DEFAULT '[]'",
+  'CREATE INDEX IF NOT EXISTS idx_slack_channels_project_id ON slack_channels(project_id)',
 ]
 
 const TEAMS_TABLES = [
