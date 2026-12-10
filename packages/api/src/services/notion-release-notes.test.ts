@@ -209,15 +209,17 @@ describe('notion monitoring listener', () => {
   })
 
   it('header shows 🔴 PROD / 🟢 DEV from the Env column', () => {
-    expect(composeMonitoringMessage(alert('p', 'CPU high', 'Prod'), '')).toContain('*🔴 Monitoring Alert — PROD — CPU high*')
-    expect(composeMonitoringMessage(alert('d', 'CPU high', 'Dev'), '')).toContain('*🟢 Monitoring Alert — DEV — CPU high*')
+    expect(composeMonitoringMessage(alert('p', 'CPU high', 'Prod'), '')).toContain('*🔴 התראת Monitoring · PROD*')
+    expect(composeMonitoringMessage(alert('d', 'CPU high', 'Dev'), '')).toContain('*🟢 התראת Monitoring · DEV*')
   })
 
   it('falls back to a neutral header when Env is empty or missing, and never drops the message', () => {
-    expect(composeMonitoringMessage(alert('n', 'Disk full', null), '')).toContain('*🚨 Monitoring Alert — Disk full*')
+    const empty = composeMonitoringMessage(alert('n', 'Disk full', null), '')
+    expect(empty).toContain('*🚨 התראת Monitoring*')
+    expect(empty).toContain('*Disk full*')
     const noEnv = alert('m', 'Disk full', null)
     delete noEnv.properties.Env
-    expect(composeMonitoringMessage(noEnv, '')).toContain('*🚨 Monitoring Alert — Disk full*')
+    expect(composeMonitoringMessage(noEnv, '')).toContain('*🚨 התראת Monitoring*')
   })
 
   it('renders other populated properties and body, but not Env twice', () => {
@@ -226,11 +228,69 @@ describe('notion monitoring listener', () => {
       '*פרטים*\n• שירות לא מגיב',
     )
     expect(msg).toContain('📅 09/12/2026')
-    expect(msg).toContain('• Services: api')
-    expect(msg).toContain('• Schema changes: כן')
-    expect(msg).not.toContain('• Env')
+    expect(msg).toContain('🧩 *שירות:* api')
+    expect(msg).toContain('▫️ *Schema changes:* כן')
+    expect(msg).not.toContain('Env')
     expect(msg).toContain('• שירות לא מגיב')
     expect(msg).toContain('https://notion.so/x')
+  })
+
+  describe('stuck-run layout', () => {
+    const stuckBody = [
+      '*ריצה תקועה*',
+      '• משתמש: — <—>',
+      '• מזהה משתמש: zitadel-admin@zitadel.console.daz.guru',
+      '• ארגון: 375759112622914153',
+      '• מגרש: תל אביב · גוש 6106 · חלקה 87',
+      '• traceId: trace_9a91c3a737744eb2',
+      '• סוג ריצה: fetch_documents · fetch_documents',
+      '• שלב אחרון: ingesting_document',
+      '• שניות בלי התקדמות: 1161',
+      '• הודעה: מעבד: מסמך.pdf (133/395)',
+    ].join('\n')
+    const stuck = () =>
+      alert('s', 'ריצה תקועה · zitadel-admin@zitadel.console.daz.guru · תל אביב גוש 6106 חלקה 87', 'Prod', {
+        Services: { type: 'rich_text', rich_text: rt('stuck-run') },
+      })
+
+    it('groups where / who / what with a summary line, and omits empty values', () => {
+      const msg = composeMonitoringMessage(stuck(), stuckBody)
+      expect(msg).toContain('⚠️ *ריצה תקועה* — 1,161 שניות (כ-19 דק׳) בלי התקדמות')
+      expect(msg).toContain('📍 *מגרש:* תל אביב · גוש 6106 · חלקה 87')
+      expect(msg).toContain('👤 *משתמש:* zitadel-admin@zitadel.console.daz.guru')
+      expect(msg).toContain('🏢 *ארגון:* 375759112622914153')
+      expect(msg).toContain('🧩 *שירות:* stuck-run')
+      expect(msg).toContain('⚙️ *ריצה:* fetch_documents\n')
+      expect(msg).toContain('🔹 *שלב אחרון:* ingesting_document')
+      expect(msg).toContain('💬 *הודעה:* מעבד: מסמך.pdf (133/395)')
+      expect(msg).toContain('🔎 *trace:* trace_9a91c3a737744eb2')
+      expect(msg).not.toContain('<—>')
+      expect(msg).not.toContain('•')
+      // title is derived from the structured fields, so it is not repeated
+      expect(msg).not.toContain('🔖')
+      expect(msg.endsWith('📄 https://notion.so/s')).toBe(true)
+    })
+
+    it('shows name and id together when both exist; never drops unknown fields or free text', () => {
+      const msg = composeMonitoringMessage(
+        stuck(),
+        `${stuckBody}\n• מחשב: srv-1\nטקסט חופשי`,
+      )
+      expect(msg).not.toContain('(zitadel')
+      const named = composeMonitoringMessage(stuck(), `${stuckBody}\n• משתמש: Dana`)
+      expect(named).toContain('👤 *משתמש:* Dana (zitadel-admin@zitadel.console.daz.guru)')
+      expect(msg).toContain('▫️ *מחשב:* srv-1')
+      expect(msg).toContain('טקסט חופשי')
+    })
+
+    it('unstructured alerts keep the page title as the summary', () => {
+      const msg = composeMonitoringMessage(
+        alert('w', 'Workers ירדו · daz-worker-fetch · 2→1', 'Prod'),
+        'מאגר daz-worker-fetch ירד מ-2 ל-1 instances.',
+      )
+      expect(msg).toContain('⚠️ *Workers ירדו · daz-worker-fetch · 2→1*')
+      expect(msg).toContain('מאגר daz-worker-fetch ירד מ-2 ל-1 instances.')
+    })
   })
 
   it('has its own baseline: monitoring baselines even after release notes already did', async () => {
@@ -245,7 +305,7 @@ describe('notion monitoring listener', () => {
     mon.state.pages = [alert('a1', 'old alert', 'Prod'), alert('a2', 'new alert', 'Dev')]
     const second = await runReleaseNotesListener(mon.deps)
     expect(second.announcements.map((a) => a.status)).toEqual(['sent'])
-    expect(second.announcements[0].message).toContain('Monitoring Alert — DEV — new alert')
+    expect(second.announcements[0].message).toContain('התראת Monitoring · DEV')
     expect(mon.send).toHaveBeenCalledTimes(1)
     const third = await runReleaseNotesListener(mon.deps)
     expect(third.announcements).toEqual([])

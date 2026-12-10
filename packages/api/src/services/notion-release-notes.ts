@@ -211,29 +211,135 @@ export function composeReleaseMessage(page: ReleasePage, body: string): string {
   return `${text}\n\n📄 ${page.url}`
 }
 
+const ALERT_FIELD_KEYS = new Set([
+  'משתמש',
+  'מזהה משתמש',
+  'ארגון',
+  'מגרש',
+  'traceid',
+  'סוג ריצה',
+  'שלב אחרון',
+  'שניות בלי התקדמות',
+  'הודעה',
+])
+/** Placeholder values DAZ writes for "nothing here" (`—`, `<—>`, blank). */
+const EMPTY_ALERT_VALUE = /^[\s—–\-<>]*$/
+/** Right-to-left mark: keeps a line RTL even when it starts with an emoji and holds English values. */
+const RLM = '\u200F'
+
+interface ParsedAlertBody {
+  heading: string | null
+  fields: Map<string, string>
+  extraFields: Array<[string, string]>
+  text: string[]
+}
+
+/** Splits the rendered Notion body into a heading, known `• key: value` fields, other fields and free text. */
+function parseAlertBody(body: string): ParsedAlertBody {
+  const fields = new Map<string, string>()
+  const extraFields: Array<[string, string]> = []
+  const text: string[] = []
+  let heading: string | null = null
+  for (const raw of body.split('\n')) {
+    const t = raw.trim()
+    if (!t) {
+      if (text.length && text[text.length - 1] !== '') text.push('')
+      continue
+    }
+    const h = t.match(/^\*([^*]+)\*$/)
+    if (h && heading === null) {
+      heading = h[1].trim()
+      continue
+    }
+    const f = t.match(/^•\s*([^:：]{1,40}?)\s*[:：]\s*(.*)$/)
+    if (f) {
+      const key = f[1].trim()
+      const value = f[2].trim()
+      if (EMPTY_ALERT_VALUE.test(value)) continue
+      const norm = key.toLowerCase()
+      if (ALERT_FIELD_KEYS.has(norm) && !fields.has(norm)) fields.set(norm, value)
+      else extraFields.push([key, value])
+      continue
+    }
+    text.push(raw.trimEnd())
+  }
+  while (text.length && text[text.length - 1] === '') text.pop()
+  return { heading, fields, extraFields, text }
+}
+
+function formatStall(seconds: number): string {
+  const n = seconds.toLocaleString('en-US')
+  return seconds >= 120 ? `${n} שניות (כ-${Math.round(seconds / 60)} דק׳)` : `${n} שניות`
+}
+
 /**
- * Monitoring-alert message. The header carries the environment from the `Env`
- * column (🔴 PROD / 🟢 DEV, same mapping as release notes; 🚨 when it is empty);
- * every other populated property and the page body are rendered as-is.
+ * Monitoring-alert message (see docs/specs/monitoring-whatsapp-format.md). Header carries the
+ * environment from `Env`; a summary line, then groups — where / who / what / trace. Every line
+ * starts with an emoji + Hebrew label so mixed Hebrew/English values keep a sane RTL order.
+ * Populated properties and body content that are not recognised are rendered generically.
  */
 export function composeMonitoringMessage(page: ReleasePage, body: string): string {
   const env = releaseEnv(page)
-  const lines: string[] = [`*${env ? env.emoji : '🚨'} Monitoring Alert${env ? ` — ${env.label}` : ''} — ${pageTitle(page)}*`]
-  const props = page.properties
+  const parsed = parseAlertBody(body)
+  const f = (k: string) => parsed.fields.get(k)
+  const title = pageTitle(page)
+  const structured = parsed.fields.size >= 2
 
+  const lines: string[] = [`${RLM}*${env ? env.emoji : '🚨'} התראת Monitoring${env ? ` · ${env.label}` : ''}*`]
+
+  let summary = `${RLM}⚠️ *${parsed.heading ?? title}*`
+  const stall = f('שניות בלי התקדמות')
+  const stallNum = stall === undefined ? NaN : Number(stall.replace(/,/g, ''))
+  if (Number.isFinite(stallNum)) summary += ` — ${formatStall(stallNum)} בלי התקדמות`
+  else if (stall) summary += ` — ${stall} שניות בלי התקדמות`
+  lines.push(summary)
+  if (parsed.heading && !structured && title !== parsed.heading) lines.push(`${RLM}🔖 ${title}`)
+
+  const props = page.properties
   const date = findProp(props, 'Date')
   const dateText = date ? propertyText(date) : ''
-  lines.push(`📅 ${dateText ? formatDate(dateText) : formatDate(page.createdTime)}`)
+  lines.push(`${RLM}📅 ${dateText ? formatDate(dateText) : formatDate(page.createdTime)}`)
 
-  for (const [key, prop] of Object.entries(props)) {
-    const k = key.trim().toLowerCase()
-    if (k === 'env' || k === 'date' || prop.type === 'title') continue
-    const text = propertyText(prop)
-    if (text) lines.push(`• ${key}: ${text}`)
+  const groups: string[][] = []
+  const add = (group: string[], emoji: string, label: string, value: string | undefined) => {
+    if (value) group.push(`${RLM}${emoji} *${label}:* ${value}`)
   }
 
-  const trimmedBody = body.trim()
-  if (trimmedBody) lines.push('', trimmedBody)
+  const where: string[] = []
+  add(where, '📍', 'מגרש', f('מגרש'))
+  groups.push(where)
+
+  const who: string[] = []
+  const user = f('משתמש')
+  const userId = f('מזהה משתמש')
+  add(who, '👤', 'משתמש', user && userId && user !== userId ? `${user} (${userId})` : (user ?? userId))
+  add(who, '🏢', 'ארגון', f('ארגון'))
+  groups.push(who)
+
+  const what: string[] = []
+  const services = findProp(props, 'Services')
+  add(what, '🧩', 'שירות', services ? propertyText(services) : '')
+  const runType = f('סוג ריצה')
+  add(what, '⚙️', 'ריצה', runType ? [...new Set(runType.split('·').map((x) => x.trim()).filter(Boolean))].join(' · ') : '')
+  add(what, '🔹', 'שלב אחרון', f('שלב אחרון'))
+  add(what, '💬', 'הודעה', f('הודעה'))
+  groups.push(what)
+
+  const trace: string[] = []
+  add(trace, '🔎', 'trace', f('traceid'))
+  groups.push(trace)
+
+  const extra: string[] = []
+  for (const [key, prop] of Object.entries(props)) {
+    const k = key.trim().toLowerCase()
+    if (k === 'env' || k === 'date' || k === 'services' || prop.type === 'title') continue
+    add(extra, '▫️', key, propertyText(prop))
+  }
+  for (const [key, value] of parsed.extraFields) add(extra, '▫️', key, value)
+  groups.push(extra)
+
+  for (const g of groups) if (g.length) lines.push('', ...g)
+  if (parsed.text.length) lines.push('', ...parsed.text)
 
   let text = lines.join('\n')
   if (text.length > MAX_MESSAGE_CHARS) {
