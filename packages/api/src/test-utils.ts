@@ -10,6 +10,7 @@ import {
   projectPeople,
   meetingAnalyses,
   meetingPreps,
+  meetingTopics,
   meetingSeries,
   meetingTypes,
   tasks,
@@ -128,6 +129,7 @@ export async function resetDb() {
   await db.delete(duplicateReviews)
   await db.delete(taskUpdates)
   await db.delete(tasks)
+  await db.delete(meetingTopics)
   await db.delete(meetingPreps)
   await db.delete(meetingAnalyses)
   await db.delete(meetingNotePeople)

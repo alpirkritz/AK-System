@@ -38,6 +38,7 @@ import { emailRouter } from './routers/email'
 import { voiceRouter } from './routers/voice'
 import { cfoRouter } from './routers/cfo'
 import { harnessRouter } from './routers/harness'
+import { meetingTopicsRouter } from './routers/meeting-topics'
 import { slackRouter } from './routers/slack'
 import { connectorsRouter } from './routers/connectors'
 import { orgChartRouter } from './routers/org-chart'
@@ -396,6 +397,7 @@ export const appRouter = router({
   projects: projectsRouter,
   workspaces: workspacesRouter,
   meetings: meetingsRouter,
+  meetingTopics: meetingTopicsRouter,
   circles: circlesRouter,
   commitments: commitmentsRouter,
   meetingTypes: meetingTypesRouter,

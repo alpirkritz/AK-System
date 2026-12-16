@@ -102,6 +102,25 @@ const MEETING_STRUCTURE_TABLES = [
     updated_at TEXT NOT NULL
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS uq_meeting_preps_meeting_id ON meeting_preps(meeting_id)`,
+  `CREATE TABLE IF NOT EXISTS meeting_topics (
+    id TEXT PRIMARY KEY NOT NULL,
+    body TEXT NOT NULL,
+    note TEXT,
+    person_id TEXT REFERENCES people(id) ON DELETE CASCADE,
+    series_id TEXT REFERENCES meeting_series(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'open',
+    deferred_count INTEGER NOT NULL DEFAULT 0,
+    last_deferred_meeting_id TEXT REFERENCES meetings(id) ON DELETE SET NULL,
+    handled_meeting_id TEXT REFERENCES meetings(id) ON DELETE SET NULL,
+    handled_at TEXT,
+    task_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_meeting_topics_person_id ON meeting_topics(person_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_meeting_topics_series_id ON meeting_topics(series_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_meeting_topics_status ON meeting_topics(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_meeting_topics_handled_meeting_id ON meeting_topics(handled_meeting_id)`,
 ]
 
 /** Person/circle context: series rosters, per-occurrence exceptions, WhatsApp sender links, duplicate reviews. */
@@ -2123,6 +2142,7 @@ export const meetingNotePeople = schema.meetingNotePeople
 export const meetingNoteProjects = schema.meetingNoteProjects
 export const meetingAnalyses = schema.meetingAnalyses
 export const meetingPreps = schema.meetingPreps
+export const meetingTopics = schema.meetingTopics
 export const MEETING_PREP_SOURCES = schemaPg.MEETING_PREP_SOURCES
 export const seriesRoster = schema.seriesRoster
 export const meetingRosterExceptions = schema.meetingRosterExceptions
@@ -2278,6 +2298,8 @@ export type PersonExternalId = typeof schemaPg.personExternalIds.$inferSelect
 export type MeetingNote = typeof schemaPg.meetingNotes.$inferSelect
 export type MeetingAnalysis = typeof schemaPg.meetingAnalyses.$inferSelect
 export type NewMeetingAnalysis = typeof schemaPg.meetingAnalyses.$inferInsert
+export type MeetingTopic = typeof schemaPg.meetingTopics.$inferSelect
+export type NewMeetingTopic = typeof schemaPg.meetingTopics.$inferInsert
 export type MeetingPrep = typeof schemaPg.meetingPreps.$inferSelect
 export type NewMeetingPrep = typeof schemaPg.meetingPreps.$inferInsert
 export type MeetingPrepSource = (typeof schemaPg.MEETING_PREP_SOURCES)[number]

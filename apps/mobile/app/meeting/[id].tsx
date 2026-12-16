@@ -14,6 +14,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo
 import { FormSheetScaffold } from '../../components/FormSheetScaffold'
 import { ConversationAnalysis } from '../../components/ConversationAnalysis'
 import { CircleSection } from '../../components/CircleSection'
+import { MeetingTopicsSection } from '../../components/MeetingTopicsSection'
 import { OptionPickerSheet } from '../../components/OptionPickerSheet'
 import { useAuth } from '../../lib/auth'
 import {
@@ -882,6 +883,17 @@ export default function MeetingDetailScreen() {
                 </View>
               ))}
             </View>
+          ) : null}
+
+          {id ? (
+            <MeetingTopicsSection
+              meetingId={id}
+              meetingTitle={row.title}
+              attendees={peopleIds.flatMap((pid) => {
+                const p = peopleById.get(pid)
+                return p ? [{ id: p.id, name: p.name }] : []
+              })}
+            />
           ) : null}
 
           {id && row.seriesId ? <CircleSection seriesId={row.seriesId} meetingId={id} /> : null}

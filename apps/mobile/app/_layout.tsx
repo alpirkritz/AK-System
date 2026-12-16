@@ -94,6 +94,7 @@ function RootNavigator() {
         <Stack.Screen name="project/[id]" options={{ title: 'פרויקט', ...scrollableFormSheet }} />
         <Stack.Screen name="person/[id]" options={{ title: 'איש קשר', ...scrollableFormSheet }} />
         <Stack.Screen name="meeting/[id]" options={{ title: 'פגישה', ...scrollableFormSheet }} />
+        <Stack.Screen name="topic/new" options={{ title: 'נושא לפגישה', ...scrollableFormSheet }} />
         <Stack.Screen
           name="task/[id]"
           options={{

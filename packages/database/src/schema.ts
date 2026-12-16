@@ -527,6 +527,34 @@ export const meetingPreps = sqliteTable('meeting_preps', {
   meetingIdUq: uniqueIndex('uq_meeting_preps_meeting_id').on(table.meetingId),
 }))
 
+/**
+ * Things the owner wants to bring up in a future meeting. Anchored to a person or a
+ * series (never a specific meeting, which may not exist yet) and surfaced on the meeting
+ * page of the next matching meeting. Personal: no API returns these to anyone else.
+ */
+export const meetingTopics = sqliteTable('meeting_topics', {
+  id: text('id').primaryKey(),
+  body: text('body').notNull(),
+  note: text('note'),
+  /** Exactly one of personId / seriesId is set (enforced in the API). */
+  personId: text('person_id').references(() => people.id, { onDelete: 'cascade' }),
+  seriesId: text('series_id').references(() => meetingSeries.id, { onDelete: 'cascade' }),
+  /** open | discussed | converted | dropped. A deferred topic stays open. */
+  status: text('status').notNull().default('open'),
+  deferredCount: integer('deferred_count').notNull().default(0),
+  lastDeferredMeetingId: text('last_deferred_meeting_id').references(() => meetings.id, { onDelete: 'set null' }),
+  handledMeetingId: text('handled_meeting_id').references(() => meetings.id, { onDelete: 'set null' }),
+  handledAt: text('handled_at'),
+  taskId: text('task_id'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => ({
+  personIdIdx: index('idx_meeting_topics_person_id').on(table.personId),
+  seriesIdIdx: index('idx_meeting_topics_series_id').on(table.seriesId),
+  statusIdx: index('idx_meeting_topics_status').on(table.status),
+  handledMeetingIdIdx: index('idx_meeting_topics_handled_meeting_id').on(table.handledMeetingId),
+}))
+
 export const tasks = sqliteTable('tasks', {
   id: text('id').primaryKey(),
   title: text('title').notNull(),

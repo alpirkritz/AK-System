@@ -71,7 +71,7 @@ const updateInput = createInput.extend({
  * Find or create a manual (non-calendar) series for a recurring meeting, keyed by
  * title + recurrenceDay. Returns the series id, or null when the meeting is not recurring.
  */
-async function ensureManualSeries(
+export async function ensureManualSeries(
   ctx: { db: Context['db'] },
   args: { title: string; recurring: string | null; recurrenceDay: string | null },
 ): Promise<string | null> {

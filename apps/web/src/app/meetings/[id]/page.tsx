@@ -15,6 +15,7 @@ import { MeetingInsight } from '../components/MeetingInsight'
 import { MeetingAttendees } from '../components/MeetingAttendees'
 import { NotionSummaryCard } from '../components/NotionSummaryCard'
 import { CircleCard } from '../components/CircleCard'
+import { MeetingTopics } from '@/components/meeting-topics/MeetingTopics'
 import dynamic from 'next/dynamic'
 const MeetingModal = dynamic(() => import('@/components/Modals/MeetingModal').then((m) => m.MeetingModal), { ssr: false })
 const TaskModal = dynamic(() => import('@/components/Modals/TaskModal').then((m) => m.TaskModal), { ssr: false })
@@ -446,6 +447,14 @@ export default function MeetingDetailPage() {
 
         {/* Left: Analysis (when there is one) + Prep + Attendees + Notes */}
         <div className="flex flex-col">
+          <MeetingTopics
+            meetingId={id}
+            seriesLabel={meeting.title}
+            attendees={peopleIds.flatMap((pid) => {
+              const p = getPerson(pid)
+              return p ? [{ id: p.id, name: p.name }] : []
+            })}
+          />
           {prep && (
             <div className={`card mb-4 ${hasAnalysis ? 'p-6' : ''}`} data-testid="meeting-prep">
               <div className="flex justify-between items-center gap-2 mb-2.5 flex-wrap">

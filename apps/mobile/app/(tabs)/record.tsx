@@ -13,6 +13,7 @@ import {
 } from 'react-native'
 import { Text } from '../../components/Text'
 import { useLocalSearchParams, useNavigation, useRouter, type Href } from 'expo-router'
+import { MeetingTopicsSection } from '../../components/MeetingTopicsSection'
 import { useBringFocusedFieldIntoView } from '../../components/KeyboardSafe'
 import { RecordingContextEditor } from '../../components/RecordingContextEditor'
 import { RecentRecordings, RecordingSpeakers, RecordingTranscript } from '../../components/RecordingExtras'
@@ -856,6 +857,13 @@ export default function RecordScreen() {
               <Pressable onPress={() => router.replace('/record' as Href)} accessibilityRole="button">
                 <Text style={styles.link}>בחר פגישה אחרת</Text>
               </Pressable>
+              {presetMeeting ? (
+                <MeetingTopicsSection
+                  meetingId={presetMeeting.id}
+                  meetingTitle={presetMeeting.title}
+                  attendees={presetMeeting.people}
+                />
+              ) : null}
             </View>
           ) : (
             <View style={styles.block}>
@@ -972,6 +980,14 @@ export default function RecordScreen() {
             </Pressable>
           </View>
         </View>
+      ) : null}
+
+      {active && meeting ? (
+        <MeetingTopicsSection
+          meetingId={meeting.id}
+          meetingTitle={meeting.title}
+          attendees={meeting.people}
+        />
       ) : null}
 
       {phase === 'uploading' ? (

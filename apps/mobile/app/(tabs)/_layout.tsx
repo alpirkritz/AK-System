@@ -9,6 +9,7 @@ import {
   ChevronRight,
   LayoutDashboard,
   ListChecks,
+  MessageSquarePlus,
   MoreHorizontal,
   Plus,
   Sparkles,
@@ -71,6 +72,15 @@ function HeaderButtons() {
 
   return (
     <View style={styles.headerGroup}>
+      <Pressable
+        onPress={() => router.push('/topic/new' as Href)}
+        hitSlop={10}
+        style={styles.headerBtn}
+        accessibilityRole="button"
+        accessibilityLabel="נושא לפגישה הבאה"
+      >
+        <MessageSquarePlus size={20} strokeWidth={2} color={colors.textMuted} />
+      </Pressable>
       <Pressable
         onPress={() => router.push('/reading-list' as Href)}
         hitSlop={10}

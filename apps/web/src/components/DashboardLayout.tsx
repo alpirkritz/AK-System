@@ -33,6 +33,7 @@ import {
 import { isKeyboardOpen, mobileAssistantShellStyle } from '@/lib/chat-layout'
 import { useIsNarrowPhone, useVisualViewportFrame } from '@/lib/use-keyboard-overlap'
 import { NotificationBell } from './NotificationBell'
+import { QuickAddTopic } from './meeting-topics/QuickAddTopic'
 import { WorldFilterProvider } from '@/lib/world-filter'
 import { WorldSwitcher } from './WorldSwitcher'
 
@@ -249,7 +250,10 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       >
         <div className={`flex items-center justify-between gap-3 shrink-0 ${isAssistant ? 'mb-2' : 'mb-4 md:mb-6'}`}>
           <WorldSwitcher />
-          <NotificationBell />
+          <div className="flex items-center gap-1">
+            <QuickAddTopic />
+            <NotificationBell />
+          </div>
         </div>
         <div className={isAssistant ? 'flex-1 min-h-0 flex flex-col' : undefined}>
           {children}

@@ -17,6 +17,7 @@ import { PersonAliasesEditor } from '../../components/PersonAliasesEditor'
 import { PersonFormFields } from '../../components/PersonFormFields'
 import { PersonMergePanel } from '../../components/PersonMergePanel'
 import { PersonQuickAdd } from '../../components/PersonQuickAdd'
+import { PersonTopicsSection } from '../../components/MeetingTopicsSection'
 import { MeetingNotesList, RelatedMeetingRows } from '../../components/RelatedLists'
 import { WaitingListView, withoutItem } from '../../components/WaitingList'
 import { useAuth } from '../../lib/auth'
@@ -709,6 +710,7 @@ export default function PersonDetailScreen() {
       ) : null}
 
       {token ? <PersonQuickAdd token={token} personId={id} onAdded={() => void loadRelated()} /> : null}
+      {id && name ? <PersonTopicsSection personId={id} personName={name} /> : null}
 
       {lastMeeting || form.notes.trim() ? (
         <View style={styles.contextCard}>

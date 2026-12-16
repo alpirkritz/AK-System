@@ -15,6 +15,7 @@ import { SearchableAddSelect } from '@/components/ui/SearchableAddSelect'
 import { groupTasksByDueState, sortTasksByPriorityThenDue } from '@/lib/sort-tasks'
 import { NotionSummaryCard } from '@/app/meetings/components/NotionSummaryCard'
 import { PersonContextCard } from './PersonContextCard'
+import { PersonTopics } from '../meeting-topics/AnchoredTopics'
 import { PersonAffiliations } from './PersonAffiliations'
 import { PersonAliases } from './PersonAliases'
 import { ReorderableBlocks, type BlockState, type LayoutBlock } from '@/components/layout/ReorderableBlocks'
@@ -656,6 +657,7 @@ export function PersonDetailDrawer({ personId, onClose }: Props) {
               ) },
               { id: 'context', label: 'הקשר', node: (
                 <>
+                <PersonTopics personId={personId} personName={person?.name ?? ''} />
                 {personContext && <PersonContextCard personId={personId} />}
                 </>
               ) },
