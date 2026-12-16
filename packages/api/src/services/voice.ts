@@ -4,6 +4,7 @@
  */
 import { analysisBehavioralColumns } from './behavioral-tags'
 import { assertSameWorld, sameWorldOrSkip } from './world-scope'
+import { repairHeaderlessWebm } from './voice-webm-repair'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -917,6 +918,8 @@ export async function processVoiceRecording(
   const [rec] = await db.select().from(voiceRecordings).where(eq(voiceRecordings.id, recordingId))
   if (!rec) throw new Error('Recording not found')
   const stamp = () => new Date(options.now ?? Date.now()).toISOString()
+  // A recording that lost its first chunk has no WebM header and ffmpeg can't read it; fix it first.
+  if (!options.transcribe) await repairHeaderlessWebm(rec.audioPath, rec.mimeType)
   await db.update(voiceRecordings).set({ status: 'processing', error: null, updatedAt: stamp() }).where(eq(voiceRecordings.id, rec.id))
   // Rows saved before uploads were probed carry the client's placeholder length (imports sent 11s).
   const needsAudio = !rec.transcriptText || options.retranscribe
