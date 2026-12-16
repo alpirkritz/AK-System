@@ -16,3 +16,25 @@
 - Mobile screens were not seen rendering; no EAS build was made and `versionCode` was not bumped, so the app change is not installable yet.
 - Person-drawer tab ("לדבר על בפגישה הבאה" in the הקשר tab) and the mobile layout were not visually checked.
 - Production Postgres needs the `meeting_topics` table applied manually (no migration is generated); SQLite self-creates via the bootstrap.
+
+## UI Review (follow-up: quick add redesign)
+
+**Verdict:** APPROVED WITH NITS — self-review by the implementing agent against `.cursor/skills/ui-designer-agent/SKILL.md`; the UI Designer step had been skipped on the first pass and was only done here.
+
+### Changes
+- The header "💬 לדבר על…" ghost button is gone. A small round button now sits directly above the + (new task) on web (`.fab-mini`, `DashboardLayout.tsx`) and in the app (`fabMini`, `app/(tabs)/_layout.tsx`); on web a label shows on hover/focus.
+- Web `TopicQuickAddModal` (`.overlay`/`.modal`/`.input`/`.pill`/`.btn`): topic line, then one search box over people and recurring meetings with an all / recurring meetings / people filter. With an empty search, recurring meetings are listed first, soonest next occurrence on top, with cadence and date. Arrow keys + Enter, Esc, and a "שנה" chip after picking.
+- App `app/topic/new.tsx`: same search, filter chips, result rows with icons and subtitles; replaces the plain picker list.
+
+### Checklist
+- [x] Uses `.btn` / `.input` / `.pill` / `.modal` / `.overlay`; no new CSS framework
+- [x] Dark theme palette (`#16233b`, `#2f4368`, accent `#2dd4bf`) — the skill's gold palette is out of date, `globals.css` is authoritative
+- [x] RTL preserved; checked at desktop and 375px width in the browser
+- [x] Focus-visible on the mini button; combobox/listbox/tab roles on the search
+- [x] Loading / empty / error states
+- [ ] Not seen on a device: the app screens (typecheck and bundle only)
+
+### Nits
+- The seeded self person ("Alpir Kritzler") shows in the people list; the existing `people.list` has no self filter, so it was left.
+- The mini button is hidden on the same screens as the + (e.g. the meetings list in the app).
+

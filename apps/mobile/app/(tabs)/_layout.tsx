@@ -73,15 +73,6 @@ function HeaderButtons() {
   return (
     <View style={styles.headerGroup}>
       <Pressable
-        onPress={() => router.push('/topic/new' as Href)}
-        hitSlop={10}
-        style={styles.headerBtn}
-        accessibilityRole="button"
-        accessibilityLabel="נושא לפגישה הבאה"
-      >
-        <MessageSquarePlus size={20} strokeWidth={2} color={colors.textMuted} />
-      </Pressable>
-      <Pressable
         onPress={() => router.push('/reading-list' as Href)}
         hitSlop={10}
         style={styles.headerBtn}
@@ -133,18 +124,33 @@ function QuickAddFab() {
   if (keyboardOpen || FAB_HIDDEN.some((prefix) => pathname.startsWith(prefix))) return null
 
   return (
-    <Pressable
-      onPress={() => router.push('/task/new' as Href)}
-      style={({ pressed }) => [
-        styles.fab,
-        { bottom: insets.bottom + 49 + 16 },
-        pressed && styles.fabPressed,
-      ]}
-      accessibilityRole="button"
-      accessibilityLabel="הוסף משימה"
-    >
-      <Plus size={24} strokeWidth={2.5} color={colors.bg} />
-    </Pressable>
+    <>
+      <Pressable
+        onPress={() => router.push('/topic/new' as Href)}
+        style={({ pressed }) => [
+          styles.fabMini,
+          { bottom: insets.bottom + 49 + 16 + 52 + 10 },
+          pressed && styles.fabMiniPressed,
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel="נושא לפגישה הבאה"
+        hitSlop={6}
+      >
+        <MessageSquarePlus size={20} strokeWidth={2.25} color={colors.accent} />
+      </Pressable>
+      <Pressable
+        onPress={() => router.push('/task/new' as Href)}
+        style={({ pressed }) => [
+          styles.fab,
+          { bottom: insets.bottom + 49 + 16 },
+          pressed && styles.fabPressed,
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel="הוסף משימה"
+      >
+        <Plus size={24} strokeWidth={2.5} color={colors.bg} />
+      </Pressable>
+    </>
   )
 }
 
@@ -258,6 +264,24 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 6 },
   },
+  fabMini: {
+    position: 'absolute',
+    left: 22,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceHover,
+    borderWidth: 1,
+    borderColor: colors.border,
+    elevation: 5,
+    shadowColor: '#000',
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  fabMiniPressed: { transform: [{ scale: 0.95 }], backgroundColor: colors.surfaceRaised },
   fabPressed: { transform: [{ scale: 0.95 }], backgroundColor: colors.goldDim },
   headerGroup: { flexDirection: 'row-reverse', alignItems: 'center' },
   headerLeft: { paddingHorizontal: 8 },

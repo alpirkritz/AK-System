@@ -29,11 +29,12 @@ import {
   MoreHorizontal,
   Plus,
   type LucideIcon,
+  MessageSquarePlus,
 } from 'lucide-react'
 import { isKeyboardOpen, mobileAssistantShellStyle } from '@/lib/chat-layout'
 import { useIsNarrowPhone, useVisualViewportFrame } from '@/lib/use-keyboard-overlap'
 import { NotificationBell } from './NotificationBell'
-import { QuickAddTopic } from './meeting-topics/QuickAddTopic'
+import { TopicQuickAddModal } from './meeting-topics/TopicQuickAddModal'
 import { WorldFilterProvider } from '@/lib/world-filter'
 import { WorldSwitcher } from './WorldSwitcher'
 
@@ -119,6 +120,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const [moreOpen, setMoreOpen] = useState(false)
   const [quickAddOpen, setQuickAddOpen] = useState(false)
+  const [topicAddOpen, setTopicAddOpen] = useState(false)
   const [taskAddedMessage, setTaskAddedMessage] = useState<string | null>(null)
   const fabRef = useRef<HTMLButtonElement>(null)
   const isNarrow = useIsNarrowPhone()
@@ -250,10 +252,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       >
         <div className={`flex items-center justify-between gap-3 shrink-0 ${isAssistant ? 'mb-2' : 'mb-4 md:mb-6'}`}>
           <WorldSwitcher />
-          <div className="flex items-center gap-1">
-            <QuickAddTopic />
-            <NotificationBell />
-          </div>
+          <NotificationBell />
         </div>
         <div className={isAssistant ? 'flex-1 min-h-0 flex flex-col' : undefined}>
           {children}
@@ -354,6 +353,18 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       {/* Global quick-add — hidden while the mobile "more" drawer is open */}
       {!moreOpen && !isAssistant && (
         <button
+          type="button"
+          className="fab-mini"
+          aria-label="נושא לפגישה הבאה"
+          data-label="לדבר על…"
+          data-testid="quick-add-topic-fab"
+          onClick={() => setTopicAddOpen(true)}
+        >
+          <MessageSquarePlus size={20} strokeWidth={2.25} />
+        </button>
+      )}
+      {!moreOpen && !isAssistant && (
+        <button
           ref={fabRef}
           type="button"
           className="fab"
@@ -373,6 +384,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
         }}
         onMessage={setTaskAddedMessage}
       />
+
+      <TopicQuickAddModal open={topicAddOpen} onClose={() => setTopicAddOpen(false)} onMessage={setTaskAddedMessage} />
 
       {taskAddedMessage && (
         <div className="toast" role="status">

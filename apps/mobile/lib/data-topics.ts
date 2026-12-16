@@ -61,7 +61,14 @@ export function deleteTopic(token: string, id: string): Promise<{ ok: true }> {
 }
 
 /** Recurring-meeting series, for the global quick add (`meetings.listSeries`). */
-export async function fetchSeriesOptions(token: string): Promise<{ id: string; title: string }[]> {
-  const rows = (await createTrpcClient(token).meetings.listSeries.query()) as { id: string; title: string }[]
-  return rows.map((s) => ({ id: s.id, title: s.title }))
+export type MobileSeriesOption = { id: string; title: string; cadence: string | null; nextDate: string | null }
+
+export async function fetchSeriesOptions(token: string): Promise<MobileSeriesOption[]> {
+  const rows = (await createTrpcClient(token).meetings.listSeries.query()) as {
+    id: string
+    title: string
+    cadence?: string | null
+    nextDate?: string | null
+  }[]
+  return rows.map((s) => ({ id: s.id, title: s.title, cadence: s.cadence ?? null, nextDate: s.nextDate ?? null }))
 }

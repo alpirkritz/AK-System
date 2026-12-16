@@ -80,4 +80,37 @@ test.describe('Meeting topics ("לדבר על")', () => {
       page.getByTestId('meeting-topics').getByTestId('meeting-topic').filter({ hasText: topic }),
     ).toBeVisible({ timeout: 20000 })
   })
+
+  test('quick add next to the + finds a person by search and saves the topic', async ({ page }) => {
+    const db = new Database(path.join(__dirname, '../data/e2e.sqlite'))
+    const now = new Date().toISOString()
+    const suffix = Date.now()
+    const personId = `person_qa_${suffix}`
+    const meetingId = `m_qa_${suffix}`
+    const name = `Quicksearch${suffix}`
+    db.prepare(`INSERT INTO people (id, name, color, created_at) VALUES (?, ?, '#2dd4bf', ?)`).run(personId, name, now)
+    db.prepare(
+      `INSERT INTO meetings (id, title, date, time, source, created_at, updated_at) VALUES (?, 'QA 1:1', '9999-12-28', '09:00', 'manual', ?, ?)`,
+    ).run(meetingId, now, now)
+    db.prepare(`INSERT INTO meeting_people (meeting_id, person_id) VALUES (?, ?)`).run(meetingId, personId)
+    db.close()
+    const topic = `quick topic ${suffix}`
+
+    await page.goto('/')
+    await page.getByTestId('quick-add-topic-fab').click()
+    const dialog = page.getByTestId('topic-quick-add')
+    await expect(dialog).toBeVisible()
+
+    await dialog.getByTestId('topic-quick-add-body').fill(topic)
+    await dialog.getByTestId('topic-search').fill(name)
+    await dialog.getByRole('option', { name: new RegExp(name) }).click()
+    await expect(dialog.getByTestId('topic-picked')).toContainText(name)
+    await dialog.getByTestId('topic-quick-add-save').click()
+    await expect(dialog).toHaveCount(0)
+
+    await page.goto(`/meetings/${meetingId}`)
+    await expect(
+      page.getByTestId('meeting-topics').getByTestId('meeting-topic').filter({ hasText: topic }),
+    ).toBeVisible({ timeout: 20000 })
+  })
 })
