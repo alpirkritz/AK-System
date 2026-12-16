@@ -55,9 +55,12 @@ function findTemplateHeader(file: string): Buffer | null {
 
 async function decodes(file: string): Promise<boolean> {
   try {
-    await execFileAsync('ffmpeg', ['-v', 'error', '-i', file, '-f', 'null', '-'])
+    // `-v fatal`: a headerless-then-repaired file has non-monotonic timestamps that make `-v error`
+    // print thousands of warning lines — enough to overflow execFile's stderr buffer and fail the check.
+    await execFileAsync('ffmpeg', ['-v', 'fatal', '-i', file, '-f', 'null', '-'], { maxBuffer: 16 * 1024 * 1024 })
     return true
-  } catch {
+  } catch (err) {
+    console.warn('[voice] repaired webm did not decode:', err instanceof Error ? err.message.slice(0, 300) : err)
     return false
   }
 }
@@ -75,9 +78,15 @@ export async function repairHeaderlessWebm(audioPath: string, mimeType: string):
 
     const body = fs.readFileSync(audioPath)
     const firstCluster = body.subarray(0, Math.min(body.length, SCAN_BYTES)).indexOf(CLUSTER_ID)
-    if (firstCluster < 0) return false
+    if (firstCluster < 0) {
+      console.warn('[voice] headerless webm has no cluster to resume from')
+      return false
+    }
     const header = findTemplateHeader(audioPath)
-    if (!header) return false
+    if (!header) {
+      console.warn('[voice] headerless webm: no healthy recording to borrow a header from')
+      return false
+    }
 
     const tmp = `${audioPath}.${process.pid}.repair`
     fs.writeFileSync(tmp, Buffer.concat([header, body.subarray(firstCluster)]))
