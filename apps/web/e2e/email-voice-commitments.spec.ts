@@ -180,11 +180,10 @@ test.describe('Email, voice and the shared commitment queue', () => {
     await page.getByTestId('voice-consent').check()
     await expect(row).toBeEnabled()
 
-    // The deep link from a meeting preselects it instead of showing the whole day.
+    // The deep link from a meeting opens the recorder inside that meeting's page.
     await page.goto(`/voice?meeting=${calendarMeetingId}`)
-    const preset = page.getByTestId('voice-preset-meeting')
-    await expect(preset).toContainText(`סטטוס שבועי ${stamp}`, { timeout: 20000 })
-    await expect(preset.getByRole('link', { name: 'בחר פגישה אחרת' })).toHaveAttribute('href', '/voice')
+    await expect(page).toHaveURL(new RegExp(`/meetings/${calendarMeetingId}`), { timeout: 20000 })
+    await expect(page.getByTestId('voice-embedded-start')).toBeVisible({ timeout: 20000 })
   })
 
   test('voice page gates recording on consent and saves people on an analyzed recording', async ({ page }) => {

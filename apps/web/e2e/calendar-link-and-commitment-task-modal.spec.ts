@@ -68,22 +68,16 @@ test.describe('Calendar link and commitment task modal', () => {
     await expect(page.getByTestId('attach-to-calendar-btn')).toHaveCount(0)
   })
 
-  test('voice page review panel shows linked meeting when started from a meeting link', async ({ page }) => {
+  test('voice deep link for a meeting opens the recorder inside the meeting page', async ({ page }) => {
     const { calMeetingId, stamp } = seed()
 
-    // Navigate to the voice page with a preset meeting (deep link from a calendar event)
+    // The old /voice?meeting= deep link now lands on the meeting page with the recorder open.
     await page.goto(`/voice?meeting=${calMeetingId}`)
-
-    // Verify the preset meeting is shown
-    const preset = page.getByTestId('voice-preset-meeting')
-    await expect(preset).toContainText(`סטטוס שבועי ${stamp}`, { timeout: 20_000 })
-
-    // The review panel shows a meeting link row only once recording is stopped —
-    // we just verify the start button is secondary/ghost when a preset is set
-    const startFreeBtn = page.getByTestId('voice-start')
-    await expect(startFreeBtn).toBeVisible()
-    // When a preset meeting is active, the free-record button is deprioritized (btn-ghost class)
-    await expect(startFreeBtn).not.toHaveClass(/btn-primary/)
+    await expect(page).toHaveURL(new RegExp(`/meetings/${calMeetingId}`), { timeout: 20_000 })
+    await expect(page.getByTestId('voice-embedded-start')).toBeVisible({ timeout: 20_000 })
+    // The meeting page itself stays visible next to the recorder.
+    await expect(page.getByRole('heading', { name: new RegExp(`סטטוס שבועי ${stamp}`) }).first()).toBeVisible()
+    await expect(page.getByTestId('voice-start')).toBeVisible()
   })
 
   test('commitment accept button opens TaskModal with prefilled content', async ({ page }) => {

@@ -2,7 +2,7 @@
 
 import { formatTimeRange } from '@/lib/clock-time'
 import { useParams, useRouter } from 'next/navigation'
-import { useState, useRef, useEffect } from 'react'
+import { Suspense, useState, useRef, useEffect } from 'react'
 import Link from 'next/link'
 import { trpc } from '@/lib/trpc'
 import { PRIORITY_COLORS, DAYS_HE } from '@ak-system/types'
@@ -17,6 +17,7 @@ import { NotionSummaryCard } from '../components/NotionSummaryCard'
 import { CircleCard } from '../components/CircleCard'
 import { MeetingTopics } from '@/components/meeting-topics/MeetingTopics'
 import dynamic from 'next/dynamic'
+import { VoiceCapture } from '../../voice/components/VoiceCapture'
 const MeetingModal = dynamic(() => import('@/components/Modals/MeetingModal').then((m) => m.MeetingModal), { ssr: false })
 const TaskModal = dynamic(() => import('@/components/Modals/TaskModal').then((m) => m.TaskModal), { ssr: false })
 
@@ -26,6 +27,11 @@ export default function MeetingDetailPage() {
   const id = params.id as string
 
   const { data: meeting, isLoading } = trpc.meetings.getById.useQuery({ id }, { enabled: !!id })
+  // The recorder lives in this page; `?record=1` (e.g. from the meetings list) opens it straight away.
+  const [recordOpen, setRecordOpen] = useState(false)
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('record') === '1') setRecordOpen(true)
+  }, [])
   const { data: people = [] } = trpc.people.list.useQuery()
   const { data: meetingsList = [] } = trpc.meetings.list.useQuery()
   const { data: projects = [] } = trpc.projects.list.useQuery()
@@ -248,16 +254,16 @@ export default function MeetingDetailPage() {
       <div className="scroll-row md-wrap gap-2 items-center flex-1 min-w-0">
         <Link href="/meetings" className="btn btn-ghost whitespace-nowrap" aria-label="חזרה לפגישות">← <span className="hidden sm:inline">חזרה</span></Link>
         {/* Before and during the meeting the next step is recording it; afterwards it is follow-up tasks. */}
-        {notYetOver && (
-          <Link href={`/voice?meeting=${meeting.id}`} className="btn btn-primary whitespace-nowrap">🎙 הקלט פגישה</Link>
+        {notYetOver && !recordOpen && (
+          <button className="btn btn-primary whitespace-nowrap" onClick={() => setRecordOpen(true)} data-testid="meeting-record">🎙 הקלט פגישה</button>
         )}
         <button className={`btn ${notYetOver ? 'btn-ghost' : 'btn-primary'} whitespace-nowrap`} onClick={() => setTaskModalOpen(true)}>+ משימה</button>
         <button className="btn btn-ghost whitespace-nowrap" onClick={() => setMeetingModalOpen(true)}>✏ ערוך</button>
         <button className="btn btn-ghost whitespace-nowrap" onClick={copySummary} title="העתק סיכום ללוח">
           {copied ? '✓ הועתק' : '📋 העתק סיכום'}
         </button>
-        {!notYetOver && (
-          <Link href={`/voice?meeting=${meeting.id}`} className="btn btn-ghost whitespace-nowrap">🎙 הקלט פגישה</Link>
+        {!notYetOver && !recordOpen && (
+          <button className="btn btn-ghost whitespace-nowrap" onClick={() => setRecordOpen(true)} data-testid="meeting-record">🎙 הקלט פגישה</button>
         )}
       </div>
 
@@ -441,6 +447,13 @@ export default function MeetingDetailPage() {
           </div>
         )}
       </div>
+
+      {/* ── Recording: the whole meeting page stays visible beneath the recorder ── */}
+      {recordOpen && (
+        <Suspense fallback={null}>
+          <VoiceCapture lockedMeetingId={id} embedded onClose={() => setRecordOpen(false)} />
+        </Suspense>
+      )}
 
       {/* ── Two-column body ────────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
